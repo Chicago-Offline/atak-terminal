@@ -40,6 +40,7 @@ takwerx $TAKWERX_VERSION: ATAK on your desktop
   takwerx apk [FILE]          install or replace ATAK (defaults to the newest in ~/Downloads)
   takwerx plugin FILE         install a plugin APK
   takwerx market              install the TAKWERX Market plugin matching your ATAK
+  takwerx market install NAME install a plugin from the Market catalog
   takwerx app                 rebuild the app icon in Applications (name, icon, launcher)
   takwerx datapackage FILE    import a data package zip
   takwerx enroll LINK|PICTURE enrol ATAK from a tak:// link or a TAK Portal QR picture
@@ -381,7 +382,47 @@ cmd_plugin() {
   android_up; plugin_install "$1"
   if [ "$(runtime)" = emulator ]; then emu_plugins_enable; fi
 }
-cmd_market()      { android_up; market_install; }
+market_plugin_install() (
+  local name=$1 ver api catalog rows count label package url sha apk
+  ver=$(atak_version | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)
+  [ -n "$ver" ] || die "ATAK is not installed; run takwerx apk first"
+  api="com.atakmap.app@$ver.CIV"
+  catalog=$(mktemp "${TMPDIR:-/tmp}/takwerx-catalog.XXXXXX")
+  trap 'rm -f "$catalog"' EXIT
+  curl -fsSL --max-time 30 "https://mapdepot.takwerx.org/depot/$ver.CIV/product.inf" -o "$catalog" || die "Could not reach the Market catalog for ATAK $ver"
+  rows=$(awk -F, -v wanted="$name" -v api="$api" '
+    function norm(s) { s=tolower(s); gsub(/[^a-z0-9]/, "", s); return s }
+    NF >= 12 && tolower($1) == "android" && tolower($2) == "plugin" && $12 == api &&
+      (norm($4) == norm(wanted) || tolower($3) == tolower(wanted)) { print $4 "|" $3 "|" $7 "|" $10 }
+  ' "$catalog")
+  [ -n "$rows" ] || die "No catalog plugin named '$name' for ATAK $ver"
+  count=$(printf '%s\n' "$rows" | wc -l | tr -d ' ')
+  [ "$count" = 1 ] || die "More than one catalog plugin matches '$name'; use its package name"
+  IFS='|' read -r label package url sha <<EOF
+$rows
+EOF
+  [[ $package =~ ^[A-Za-z0-9_.]+$ ]] || die "Invalid package in the Market catalog"
+  [[ $sha =~ ^[0-9a-fA-F]{64}$ ]] || die "No valid SHA-256 for $label in the Market catalog"
+  case "$url" in
+    https://github.com/*|https://mapdepot.takwerx.org/depot/*) ;;
+    /*|*://*) die "Untrusted APK URL in the Market catalog" ;;
+    *) url="https://mapdepot.takwerx.org/depot/$url" ;;
+  esac
+  [[ $url =~ ^https://(github\.com|mapdepot\.takwerx\.org)/[A-Za-z0-9._/-]+$ && $url != *..* && $url == *.apk ]] || die "Invalid APK URL in the Market catalog"
+  sha=$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')
+  apk="$TAKWERX_CACHE/market-$sha.apk"
+  step "Market: $label for ATAK $ver"
+  download "$url" "$apk" "$sha" "the Market catalog lists"
+  plugin_install "$apk"
+  if [ "$(runtime)" = emulator ]; then emu_plugins_enable; fi
+)
+
+cmd_market() {
+  if [ "$#" -eq 0 ]; then android_up; market_install; return; fi
+  [ "$#" -eq 2 ] && [ "$1" = install ] && [[ $2 =~ ^[A-Za-z0-9._\ -]+$ ]] && [[ $2 =~ [A-Za-z0-9] ]] || die "Usage: takwerx market [install NAME]"
+  android_up
+  market_plugin_install "$2"
+}
 cmd_app()         { app_build; }
 # After ATAK lands, the app (and so the running emulator, which is the same app) takes its art.
 icons_refresh()   { app_build; }
@@ -639,7 +680,7 @@ main() {
     doctor)      cmd_doctor ;;
     apk)         cmd_apk "$@" ;;
     plugin)      cmd_plugin "$@" ;;
-    market)      cmd_market ;;
+    market)      cmd_market "$@" ;;
     app)         cmd_app ;;
     datapackage) cmd_datapackage "$@" ;;
     enroll)      cmd_enroll "$@" ;;

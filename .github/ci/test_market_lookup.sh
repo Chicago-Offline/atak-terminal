@@ -78,6 +78,9 @@ case "$url" in
 <a href=\"/takwerx/takwerx-market/releases/download/v1.8/ATAK-Plugin-TakwerxMarket-1.8--5.8.0-civ-release.apk\">b</a>
 <a href=\"/takwerx/takwerx-market/archive/refs/tags/v1.8.zip\">Source</a>"
     fi ;;
+  https://mapdepot.takwerx.org/depot/*.CIV/product.inf)
+    [ "${FAKE_CATALOG_DOWN:-0}" = 0 ] || exit 6
+    cp "$FAKE_CATALOG" "$out"; exit 0 ;;
   *.apk) printf 'not the file GitHub lists' > "$out"; exit 0 ;;
   *) echo "fake curl: unexpected URL $url" >&2; exit 7 ;;
 esac
@@ -187,6 +190,78 @@ t_nodigest() {
   ! grep -q 'DOWNLOAD' <<<"$o" || { echo "downloaded a file with no SHA-256 (page):"; echo "$o"; return 1; }
 }
 check "a file listed with no SHA-256 is not installed, and a neighbour's SHA-256 is never used" t_nodigest
+
+export FAKE_CATALOG="$WORK/catalog"
+catalog_row() {
+  printf 'Android,plugin,%s,%s,1.0,1,%s,icon,description,%s,21,%s,100\n' "$@"
+}
+run_catalog() {
+  # shellcheck disable=SC2034
+  ( set -euo pipefail
+    TAKWERX_APP=$REPO; TAKWERX_VERSION=$(cat "$REPO/VERSION")
+    . "$REPO/lib/common.sh"
+    eval "$(awk '/^market_plugin_install\(\) \(/{p=1} p{print} p&&/^\)/{exit}' "$REPO/takwerx")"
+    atak_version() { echo "${ATAK_VERSION:-5.8.0.5}"; }
+    if [ "${REAL_DOWNLOAD:-0}" != 1 ]; then
+      download() { echo "DOWNLOAD $1 SHA $3"; [ "${REJECT_DOWNLOAD:-0}" = 0 ] || exit 1; }
+    fi
+    plugin_install() { echo "INSTALL $1"; }
+    runtime() { echo "${FAKE_RUNTIME:-emulator}"; }
+    emu_plugins_enable() { echo ENABLE; }
+    market_plugin_install "$1" ) 2>&1
+}
+
+t_catalog_install() {
+  catalog_row com.atakmap.android.atmosphere.plugin Atmosphere 'https://github.com/takwerx/atmosphere/releases/download/v1/atmosphere.apk' "$sum58" 'com.atakmap.app@5.8.0.CIV' > "$FAKE_CATALOG"
+  catalog_row com.atakmap.android.atmosphere.plugin Atmosphere 'https://github.com/takwerx/atmosphere/releases/download/v1/wrong.apk' "$sum57" 'com.atakmap.app@5.7.0.CIV' >> "$FAKE_CATALOG"
+  local o; o=$(run_catalog atmosphere)
+  grep -q "atmosphere.apk SHA $sum58" <<<"$o" && grep -q 'INSTALL ' <<<"$o" && grep -q ENABLE <<<"$o"
+  o=$(FAKE_RUNTIME=redroid run_catalog com.atakmap.android.atmosphere.plugin)
+  grep -q 'INSTALL ' <<<"$o" && ! grep -q ENABLE <<<"$o"
+}
+check "catalog install selects the matching ATAK version and enables emulator plugins" t_catalog_install
+
+t_catalog_failures() {
+  local o rc
+  o=$(run_catalog missing); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'No catalog plugin' <<<"$o" && ! grep -q 'DOWNLOAD\|INSTALL' <<<"$o" || return 1
+  o=$(FAKE_CATALOG_DOWN=1 run_catalog atmosphere); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'Could not reach' <<<"$o" || return 1
+  catalog_row com.atakmap.android.atmosphere.plugin Atmosphere 'https://github.com/takwerx/atmosphere/releases/download/v1/atmosphere.apk' "$sum58" 'com.atakmap.app@5.8.0.CIV' >> "$FAKE_CATALOG"
+  o=$(run_catalog atmosphere); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'More than one' <<<"$o" && ! grep -q INSTALL <<<"$o" || return 1
+  catalog_row com.atakmap.android.atmosphere.plugin Atmosphere 'https://evil.example/atmosphere.apk' "$sum58" 'com.atakmap.app@5.8.0.CIV' > "$FAKE_CATALOG"
+  o=$(run_catalog atmosphere); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'Untrusted APK URL' <<<"$o" && ! grep -q DOWNLOAD <<<"$o" || return 1
+  catalog_row com.atakmap.android.atmosphere.plugin Atmosphere 'https://github.com/takwerx/atmosphere/releases/download/v1/atmosphere.apk' invalid 'com.atakmap.app@5.8.0.CIV' > "$FAKE_CATALOG"
+  o=$(run_catalog atmosphere); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'No valid SHA-256' <<<"$o" && ! grep -q DOWNLOAD <<<"$o" || return 1
+  catalog_row com.atakmap.android.atmosphere.plugin Atmosphere 'https://github.com/takwerx/atmosphere/releases/download/v1/atmosphere.apk' "$sum58" 'com.atakmap.app@5.8.0.CIV' > "$FAKE_CATALOG"
+  o=$(REJECT_DOWNLOAD=1 run_catalog atmosphere); rc=$?
+  [ "$rc" -ne 0 ] && ! grep -q INSTALL <<<"$o" || return 1
+  o=$(REAL_DOWNLOAD=1 run_catalog atmosphere); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'the Market catalog lists' <<<"$o" && ! grep -q INSTALL <<<"$o"
+}
+check "catalog failures refuse unknown, ambiguous, untrusted or unchecked plugins" t_catalog_failures
+
+t_market_dispatch() {
+  local o rc
+  o=$(
+    ( set -euo pipefail
+      eval "$(awk '/^cmd_market\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$REPO/takwerx")"
+      die() { echo "$*" >&2; exit 1; }
+      android_up() { echo UP; }
+      market_install() { echo MARKET; }
+      market_plugin_install() { echo "PLUGIN $1"; }
+      cmd_market "$@" ) 2>&1
+  ); rc=$?
+  if [ "$#" -eq 0 ]; then [[ $o == *MARKET* ]] && [[ $o != *PLUGIN* ]]; return; fi
+  if [ "$1" = install ] && [ "$#" -eq 2 ] && [ "$2" = 'Map Depot' ]; then [[ $o == *'PLUGIN Map Depot'* ]]; return; fi
+  [ "$rc" -ne 0 ] && [[ $o == *Usage* ]] && [[ $o != *UP* ]]
+}
+check "market without arguments keeps installing the Market app" t_market_dispatch
+check "market install forwards a quoted plugin name" t_market_dispatch install 'Map Depot'
+check "invalid market arguments fail before Android starts" t_market_dispatch install
 
 [ "$FAILS" -eq 0 ] || { echo "$FAILS check(s) failed"; exit 1; }
 echo "all market-lookup checks passed"

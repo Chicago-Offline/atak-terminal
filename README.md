@@ -153,6 +153,7 @@ takwerx status              what is running
 takwerx apk [FILE]          install or replace ATAK (newest in ~/Downloads, else a file picker)
 takwerx plugin FILE.apk     install a plugin (or drag the APK onto the window)
 takwerx market              install the TAKWERX Market plugin for your ATAK version
+takwerx market install NAME install a plugin from the Market catalog
 takwerx datapackage FILE    import a data package zip
 takwerx app                 rebuild the app icon in Applications
 
@@ -209,7 +210,12 @@ Three ways, all inside the window you already have:
 - **tak.gov in ATAK.** Link your EUD to your tak.gov account in ATAK's plugin
   manager and install from tak.gov's list, exactly as on a phone.
 
-From Terminal, `takwerx plugin file.apk` does the same as the drag.
+From Terminal or PowerShell, `takwerx plugin file.apk` does the same as the drag.
+`takwerx market install atmosphere` installs a catalog plugin for the installed ATAK;
+quote names containing spaces, for example `takwerx market install "Map Depot"`.
+The command checks the catalog's SHA-256 before installing. Unlike the Market inside
+ATAK, it does not independently check the TAK signing certificate; use the Market UI
+when that extra verification is required.
 
 ATAK itself cannot be fetched automatically, because tak.gov requires a login.
 Download the new APK, then `takwerx apk` picks up the newest one in Downloads, or

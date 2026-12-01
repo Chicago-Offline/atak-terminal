@@ -69,6 +69,8 @@ jobs:
       # Never go backwards: the Windows engine's version, tool and Android device decisions (ops #1318).
       - shell: pwsh
         run: ./.github/ci/test_windows_guard.ps1
+      - shell: pwsh
+        run: ./.github/ci/test_windows_market.ps1
 
   # The Linux host: pins present, engine starts, GNU-userland helpers, launcher entry (ops #528).
   # Needs no KVM and downloads nothing.

@@ -30,6 +30,7 @@ takwerx $TakwerxVersion`: ATAK on your PC
   takwerx apk [FILE]          install or replace ATAK (defaults to the newest in Downloads)
   takwerx plugin FILE         install a plugin APK and switch it on
   takwerx market              install the TAKWERX Market plugin matching your ATAK
+    takwerx market install NAME install a plugin from the Market catalog
   takwerx app                 rebuild the Start Menu and desktop shortcuts and the icon
   takwerx datapackage FILE    import a data package zip
   takwerx display PRESET      screen (fit this PC's screen) | tablet | desktop | phone | ultra | WIDTHxHEIGHT@DPI
@@ -242,7 +243,13 @@ function Invoke-Main([string[]]$a) {
             Say "Run 'takwerx up' to open it."
         }
         'plugin'  { if ($rest.Count -lt 1) { Die 'Usage: takwerx plugin FILE.apk' }; Invoke-AndroidUp; Install-Plugin $rest[0]; Enable-Plugins }
-        'market'  { Invoke-AndroidUp; Install-Market }
+        'market'  {
+            if ($rest.Count -eq 0) { Invoke-AndroidUp; Install-Market }
+            else {
+                if ($rest.Count -ne 2 -or $rest[0] -cne 'install' -or $rest[1] -notmatch '^[A-Za-z0-9._ -]+$' -or $rest[1] -notmatch '[A-Za-z0-9]') { Die 'Usage: takwerx market [install NAME]' }
+                Invoke-AndroidUp; Install-MarketPlugin $rest[1]
+            }
+        }
         'app'     { Build-App }
         'datapackage' { if ($rest.Count -lt 1) { Die 'Usage: takwerx datapackage FILE.zip' }; Invoke-AndroidUp; Install-DataPackage $rest[0] }
         'display' {

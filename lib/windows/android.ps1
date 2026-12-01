@@ -211,6 +211,36 @@ function Install-Market {
     Ok ("Market {0} installed" -f ($name -replace '^.*Market-([0-9.]+)--.*$', '$1'))
 }
 
+function Install-MarketPlugin([string]$name) {
+    $ver = ''
+    if ((Get-AtakVersion) -match '^(\d+\.\d+\.\d+)') { $ver = $Matches[1] }
+    if (-not $ver) { Die 'ATAK is not installed; run takwerx apk first' }
+    $api = "com.atakmap.app@$ver.CIV"
+    try { $catalog = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 "https://mapdepot.takwerx.org/depot/$ver.CIV/product.inf" }
+    catch { Die "Could not reach the Market catalog for ATAK $ver" }
+    $wanted = $name.ToLowerInvariant() -replace '[^a-z0-9]', ''
+    $rows = @($catalog.Content -split "`n" | ForEach-Object {
+        $columns = $_.Trim() -split ','
+        if ($columns.Count -ge 12 -and $columns[0] -ieq 'Android' -and $columns[1] -ieq 'plugin' -and $columns[11] -ceq $api -and
+            (($columns[3].ToLowerInvariant() -replace '[^a-z0-9]', '') -eq $wanted -or $columns[2] -ieq $name)) { ,$columns }
+    })
+    if ($rows.Count -eq 0) { Die "No catalog plugin named '$name' for ATAK $ver" }
+    if ($rows.Count -ne 1) { Die "More than one catalog plugin matches '$name'; use its package name" }
+    $row = $rows[0]; $label = $row[3]; $package = $row[2]; $url = $row[6]; $sha = $row[9].ToLowerInvariant()
+    if ($package -notmatch '^[A-Za-z0-9_.]+$') { Die 'Invalid package in the Market catalog' }
+    if ($sha -notmatch '^[0-9a-f]{64}$') { Die "No valid SHA-256 for $label in the Market catalog" }
+    if ($url -notmatch '^https://(github\.com|mapdepot\.takwerx\.org/depot)/') {
+        if ($url -match '^/|://') { Die 'Untrusted APK URL in the Market catalog' }
+        $url = "https://mapdepot.takwerx.org/depot/$url"
+    }
+    if ($url -notmatch '^https://(github\.com|mapdepot\.takwerx\.org)/[A-Za-z0-9._/-]+\.apk$' -or $url.Contains('..')) { Die 'Invalid APK URL in the Market catalog' }
+    $apk = Join-Path $Cache "market-$sha.apk"
+    Step "Market: $label for ATAK $ver"
+    Get-Download $url $apk $sha 'the Market catalog lists'
+    Install-Plugin $apk
+    Enable-Plugins
+}
+
 # A plugin installed before ATAK's first run gets no "should load" entry and is skipped; one
 # installed again while ATAK runs is registered and ATAK offers to load it. So after a first
 # install this waits, in the background, for ATAK to get past its first run, then installs the

@@ -50,6 +50,12 @@ it, and updating the hash together with the version.
   latest release that matches the ATAK version at run time, so it is not pinned
   (`api.github.com/repos/takwerx/takwerx-market/releases/latest`). Plugins installed through the
   Market arrive with `shouldLoad=false` until ATAK is told to load them (DECISIONS 2026-09-27 afternoon).
+- **The Market catalog** is `https://mapdepot.takwerx.org/depot/<version>.CIV/product.inf`.
+  Its comma-separated rows carry platform, type, package, label, version, revision, APK URL,
+  icon, description, SHA-256, Android requirement and plugin API, in that order. The CLI uses
+  only exact plugin-API matches and verifies the catalog hash, but unlike the Market UI does
+  not independently check the TAK signing certificate. Verified 2026-11-30 against the live
+  5.8.0.CIV catalog and the Market's `MarketCatalog` and `ApkInstaller`.
 - **GitHub's API gives 60 calls an hour per address with no token** (docs.github.com, REST API rate
   limits). Behind a shared address (office, hotspot, VPN) the answer is HTTP 403 with
   "API rate limit exceeded". The github.com pages are not under that limit, so `market_asset_url`
