@@ -211,15 +211,113 @@ function Install-Market {
     Ok ("Market {0} installed" -f ($name -replace '^.*Market-([0-9.]+)--.*$', '$1'))
 }
 
+function Get-MarketCatalog([string]$ver) {
+    try { $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 "https://mapdepot.takwerx.org/depot/$ver.CIV/product.inf" }
+    catch { Die "Could not reach the Market catalog for ATAK $ver" }
+    if ($response.Content -is [byte[]]) { return [System.Text.Encoding]::UTF8.GetString($response.Content) }
+    return [string]$response.Content
+}
+
+function Show-MarketPlugins {
+    $ver = ''
+    if ((Get-AtakVersion) -match '^(\d+\.\d+\.\d+)') { $ver = $Matches[1] }
+    if (-not $ver) { Die 'ATAK is not installed; run takwerx apk first' }
+    $api = "com.atakmap.app@$ver.CIV"
+    $catalog = Get-MarketCatalog $ver
+    $rows = @($catalog -split "`n" | ForEach-Object {
+        $columns = $_.Trim() -split ','
+        if ($columns.Count -ge 12 -and $columns[0] -ieq 'Android' -and $columns[1] -ieq 'plugin' -and $columns[11] -ceq $api) {
+            "  {0,-26}  {1,-25}  {2}" -f $columns[3].Replace('\u002c', ','), $columns[4], $columns[2]
+        }
+    } | Sort-Object)
+    if ($rows.Count -eq 0) { Die "No catalog plugins for ATAK $ver" }
+    Write-Host ("Plugins for ATAK {0}:" -f $ver)
+    $rows | ForEach-Object { Write-Host $_ }
+}
+
+function Compare-MarketVersion([string]$candidate, [string]$installed) {
+    $candidate = ($candidate.Trim() -split '\s+')[0]
+    $installed = ($installed.Trim() -split '\s+')[0]
+    if ($candidate -notmatch '^\d+(\.\d+)*$' -or $installed -notmatch '^\d+(\.\d+)*$') { return $null }
+    $leftParts = $candidate.Split('.'); $rightParts = $installed.Split('.')
+    $count = [Math]::Max($leftParts.Length, $rightParts.Length)
+    for ($index = 0; $index -lt $count; $index++) {
+        $left = if ($index -lt $leftParts.Length) { $leftParts[$index].TrimStart([char]'0') } else { '' }
+        $right = if ($index -lt $rightParts.Length) { $rightParts[$index].TrimStart([char]'0') } else { '' }
+        if ($left.Length -ne $right.Length) { if ($left.Length -gt $right.Length) { return 1 } else { return -1 } }
+        $difference = [string]::CompareOrdinal($left, $right)
+        if ($difference -ne 0) { return $difference }
+    }
+    return 0
+}
+
+function Update-MarketPlugins([string]$name) {
+    $ver = ''
+    if ((Get-AtakVersion) -match '^(\d+\.\d+\.\d+)') { $ver = $Matches[1] }
+    if (-not $ver) { Die 'ATAK is not installed; run takwerx apk first' }
+    $api = "com.atakmap.app@$ver.CIV"
+    $catalog = Get-MarketCatalog $ver
+    $wanted = $name.ToLowerInvariant() -replace '[^a-z0-9]', ''
+    $rows = @($catalog -split "`n" | ForEach-Object {
+        $columns = $_.Trim() -split ','
+        if ($columns.Count -ge 12 -and $columns[0] -ieq 'Android' -and $columns[1] -ieq 'plugin' -and $columns[11] -ceq $api -and
+            ($name -ceq 'all' -or ($columns[3].ToLowerInvariant() -replace '[^a-z0-9]', '') -eq $wanted -or $columns[2] -ieq $name)) { ,$columns }
+    })
+    if ($rows.Count -eq 0) { Die "No catalog plugin named '$name' for ATAK $ver" }
+    if ($name -cne 'all' -and $rows.Count -ne 1) { Die "More than one catalog plugin matches '$name'; use its package name" }
+    $seen = @{}
+    foreach ($row in $rows) {
+        if ($row[2] -notmatch '^[A-Za-z0-9_.]+$' -or $seen.ContainsKey($row[2])) { Die 'Invalid or duplicate plugin in the Market catalog' }
+        if ($row[2] -match '^com\.atakmap\.app(\.|$)') { Die 'Refusing to update ATAK through the plugin catalog' }
+        $seen[$row[2]] = $true
+    }
+    $packages = AdbSh 'pm' 'list' 'packages'
+    if ($packages -notmatch '(?m)^package:') { Die 'Could not list installed Android packages' }
+    $installed = @{}
+    foreach ($line in ($packages -split "`n")) { if ($line -match '^package:(.+)$') { $installed[$Matches[1].Trim()] = $true } }
+    $restart = $false; $updated = 0; $failed = $false
+    try {
+        foreach ($row in $rows) {
+            $label = $row[3]; $package = $row[2]; $candidate = $row[4]; $url = $row[6]; $sha = $row[9].ToLowerInvariant()
+            if (-not $installed.ContainsKey($package)) {
+                if ($name -cne 'all') { Die "$label is not installed; use takwerx market install" }
+                continue
+            }
+            $current = ''
+            if ((AdbSh 'dumpsys' 'package' $package) -match '(?m)^\s*versionName=(.+)$') { $current = $Matches[1].Trim() }
+            $comparison = Compare-MarketVersion $candidate $current
+            if ($null -eq $comparison) { Warn "Cannot compare versions for $label ($current, $candidate); skipped"; $failed = $true; continue }
+            if ($comparison -le 0) { Say "$label`: already current or newer ($current)"; continue }
+            if ($sha -notmatch '^[0-9a-f]{64}$') { Die "No valid SHA-256 for $label in the Market catalog" }
+            if ($url -notmatch '^https://(github\.com|mapdepot\.takwerx\.org/depot)/') {
+                if ($url -match '^/|://') { Die 'Untrusted APK URL in the Market catalog' }
+                $url = "https://mapdepot.takwerx.org/depot/$url"
+            }
+            if ($url -notmatch '^https://(github\.com|mapdepot\.takwerx\.org)/[A-Za-z0-9._/-]+\.apk$' -or $url.Contains('..')) { Die 'Invalid APK URL in the Market catalog' }
+            $apk = Join-Path $Cache "market-$sha.apk"
+            Step "Updating $label`: $current -> $candidate"
+            Get-Download $url $apk $sha 'the Market catalog lists'
+            if (-not $restart -and (Test-AtakRunning)) { Stop-Atak; $restart = $true }
+            $result = Adb 'install' '-r' '-g' '--pkg' $package $apk
+            if ($result -notmatch '(?m)^Success\b') { Warn "Could not update $label`: Android refused the APK ($result)"; $failed = $true; continue }
+            $updated++
+            Ok "$label updated"
+        }
+    } finally {
+        if ($restart) { Start-Atak; Start-Background '_focus-fix' }
+    }
+    if ($updated -eq 0) { Say 'No plugins updated' }
+    if ($failed) { Die 'One or more plugins could not be updated' }
+}
+
 function Install-MarketPlugin([string]$name) {
     $ver = ''
     if ((Get-AtakVersion) -match '^(\d+\.\d+\.\d+)') { $ver = $Matches[1] }
     if (-not $ver) { Die 'ATAK is not installed; run takwerx apk first' }
     $api = "com.atakmap.app@$ver.CIV"
-    try { $catalog = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 "https://mapdepot.takwerx.org/depot/$ver.CIV/product.inf" }
-    catch { Die "Could not reach the Market catalog for ATAK $ver" }
+    $catalog = Get-MarketCatalog $ver
     $wanted = $name.ToLowerInvariant() -replace '[^a-z0-9]', ''
-    $rows = @($catalog.Content -split "`n" | ForEach-Object {
+    $rows = @($catalog -split "`n" | ForEach-Object {
         $columns = $_.Trim() -split ','
         if ($columns.Count -ge 12 -and $columns[0] -ieq 'Android' -and $columns[1] -ieq 'plugin' -and $columns[11] -ceq $api -and
             (($columns[3].ToLowerInvariant() -replace '[^a-z0-9]', '') -eq $wanted -or $columns[2] -ieq $name)) { ,$columns }

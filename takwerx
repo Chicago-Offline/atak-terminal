@@ -40,7 +40,9 @@ takwerx $TAKWERX_VERSION: ATAK on your desktop
   takwerx apk [FILE]          install or replace ATAK (defaults to the newest in ~/Downloads)
   takwerx plugin FILE         install a plugin APK
   takwerx market              install the TAKWERX Market plugin matching your ATAK
+  takwerx market list         list catalog plugins for your ATAK
   takwerx market install NAME install a plugin from the Market catalog
+  takwerx market update NAME|all  update installed catalog plugins
   takwerx app                 rebuild the app icon in Applications (name, icon, launcher)
   takwerx datapackage FILE    import a data package zip
   takwerx enroll LINK|PICTURE enrol ATAK from a tak:// link or a TAK Portal QR picture
@@ -382,6 +384,92 @@ cmd_plugin() {
   android_up; plugin_install "$1"
   if [ "$(runtime)" = emulator ]; then emu_plugins_enable; fi
 }
+market_version_newer() {
+  local candidate=${1%% *} installed=${2%% *}
+  [[ $candidate =~ ^[0-9]+(\.[0-9]+)*$ && $installed =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 2
+  LC_ALL=C awk -v candidate="$candidate" -v installed="$installed" 'BEGIN {
+    nc=split(candidate, c, "."); ni=split(installed, i, "."); n=nc>ni ? nc : ni
+    for (part=1; part<=n; part++) {
+      left=part<=nc ? c[part] : "0"; right=part<=ni ? i[part] : "0"
+      sub(/^0+/, "", left); sub(/^0+/, "", right)
+      if (length(left)!=length(right)) exit length(left)>length(right) ? 0 : 1
+      if (("x" left)!=("x" right)) exit ("x" left)>("x" right) ? 0 : 1
+    }
+    exit 1
+  }'
+}
+
+market_list() (
+  local ver api catalog rows
+  ver=$(atak_version | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)
+  [ -n "$ver" ] || die "ATAK is not installed; run takwerx apk first"
+  api="com.atakmap.app@$ver.CIV"
+  catalog=$(mktemp "${TMPDIR:-/tmp}/takwerx-catalog.XXXXXX")
+  trap 'rm -f "$catalog"' EXIT
+  curl -fsSL --max-time 30 "https://mapdepot.takwerx.org/depot/$ver.CIV/product.inf" -o "$catalog" || die "Could not reach the Market catalog for ATAK $ver"
+  rows=$(awk -F, -v api="$api" '
+    NF >= 12 && tolower($1) == "android" && tolower($2) == "plugin" && $12 == api {
+      label=$4; gsub(/\\u002c/, ",", label); printf "  %-26s  %-25s  %s\n", label, $5, $3
+    }
+  ' "$catalog" | sort -f)
+  [ -n "$rows" ] || die "No catalog plugins for ATAK $ver"
+  printf 'Plugins for ATAK %s:\n%s\n' "$ver" "$rows"
+)
+
+market_update() (
+  local name=$1 ver api catalog rows installed label package candidate url sha current rc apk restart=0 updated=0 failed=0
+  ver=$(atak_version | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)
+  [ -n "$ver" ] || die "ATAK is not installed; run takwerx apk first"
+  api="com.atakmap.app@$ver.CIV"
+  catalog=$(mktemp "${TMPDIR:-/tmp}/takwerx-catalog.XXXXXX")
+  trap 'rm -f "$catalog"; if [ "$restart" = 1 ]; then atak_launch; if [ "$(runtime)" = emulator ]; then emu_focus_fix; fi; fi' EXIT
+  curl -fsSL --max-time 30 "https://mapdepot.takwerx.org/depot/$ver.CIV/product.inf" -o "$catalog" || die "Could not reach the Market catalog for ATAK $ver"
+  rows=$(awk -F, -v wanted="$name" -v api="$api" '
+    function norm(s) { s=tolower(s); gsub(/[^a-z0-9]/, "", s); return s }
+    NF >= 12 && tolower($1) == "android" && tolower($2) == "plugin" && $12 == api &&
+      (wanted == "all" || norm($4) == norm(wanted) || tolower($3) == tolower(wanted)) { print $4 "|" $3 "|" $5 "|" $7 "|" $10 }
+  ' "$catalog")
+  [ -n "$rows" ] || die "No catalog plugin named '$name' for ATAK $ver"
+  if [ "$name" != all ] && [ "$(printf '%s\n' "$rows" | wc -l | tr -d ' ')" != 1 ]; then die "More than one catalog plugin matches '$name'; use its package name"; fi
+  if ! printf '%s\n' "$rows" | awk -F'|' 'NF != 5 || seen[$2]++ { exit 1 }'; then die "Invalid or duplicate plugin in the Market catalog"; fi
+  installed=$(adb_sh pm list packages) || die "Could not list installed Android packages"
+  while IFS='|' read -r label package candidate url sha <&3; do
+    [[ $package =~ ^[A-Za-z0-9_.]+$ ]] || die "Invalid package in the Market catalog"
+    case "$package" in com.atakmap.app|com.atakmap.app.*) die "Refusing to update ATAK through the plugin catalog" ;; esac
+    if ! printf '%s\n' "$installed" | grep -xF "package:$package" >/dev/null; then
+      if [ "$name" != all ]; then die "$label is not installed; use takwerx market install"; fi
+      continue
+    fi
+    current=$(adb_sh dumpsys package "$package" | sed -nE 's/^ *versionName=(.*)$/\1/p' | head -n1) || die "Could not read the installed version of $label"
+    if market_version_newer "$candidate" "$current"; then :; else
+      rc=$?
+      if [ "$rc" = 2 ]; then warn "Cannot compare versions for $label ($current, $candidate); skipped"; failed=1
+      else say "$label: already current or newer ($current)"; fi
+      continue
+    fi
+    [[ $sha =~ ^[0-9a-fA-F]{64}$ ]] || die "No valid SHA-256 for $label in the Market catalog"
+    case "$url" in
+      https://github.com/*|https://mapdepot.takwerx.org/depot/*) ;;
+      /*|*://*) die "Untrusted APK URL in the Market catalog" ;;
+      *) url="https://mapdepot.takwerx.org/depot/$url" ;;
+    esac
+    [[ $url =~ ^https://(github\.com|mapdepot\.takwerx\.org)/[A-Za-z0-9._/-]+$ && $url != *..* && $url == *.apk ]] || die "Invalid APK URL in the Market catalog"
+    sha=$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]'); apk="$TAKWERX_CACHE/market-$sha.apk"
+    step "Updating $label: $current -> $candidate"
+    download "$url" "$apk" "$sha" "the Market catalog lists"
+    if [ "$updated" = 0 ] && atak_running; then atak_quit; restart=1; fi
+    if ! "$ADB" -s "$ADB_ENDPOINT" install -r -g --pkg "$package" "$apk"; then
+      warn "Could not update $label; Android refused the APK"; failed=1; continue
+    fi
+    updated=$((updated + 1))
+    ok "$label updated"
+  done 3<<EOF
+$rows
+EOF
+  [ "$updated" -gt 0 ] || say "No plugins updated"
+  [ "$failed" = 0 ] || return 1
+)
+
 market_plugin_install() (
   local name=$1 ver api catalog rows count label package url sha apk
   ver=$(atak_version | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)
@@ -419,9 +507,10 @@ EOF
 
 cmd_market() {
   if [ "$#" -eq 0 ]; then android_up; market_install; return; fi
-  [ "$#" -eq 2 ] && [ "$1" = install ] && [[ $2 =~ ^[A-Za-z0-9._\ -]+$ ]] && [[ $2 =~ [A-Za-z0-9] ]] || die "Usage: takwerx market [install NAME]"
+  if [ "$#" -eq 1 ] && [ "$1" = list ]; then android_up; market_list; return; fi
+  [ "$#" -eq 2 ] && { [ "$1" = install ] || [ "$1" = update ]; } && [[ $2 =~ ^[A-Za-z0-9._\ -]+$ ]] && [[ $2 =~ [A-Za-z0-9] ]] || die "Usage: takwerx market [list|install NAME|update NAME|all]"
   android_up
-  market_plugin_install "$2"
+  if [ "$1" = update ]; then market_update "$2"; else market_plugin_install "$2"; fi
 }
 cmd_app()         { app_build; }
 # After ATAK lands, the app (and so the running emulator, which is the same app) takes its art.

@@ -192,6 +192,20 @@ t_nodigest() {
 check "a file listed with no SHA-256 is not installed, and a neighbour's SHA-256 is never used" t_nodigest
 
 export FAKE_CATALOG="$WORK/catalog"
+eval "$(awk '/^market_version_newer\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$REPO/takwerx")"
+t_versions() {
+  local rc
+  market_version_newer '1.10 () - [5.8.0]' '1.9 () - [5.8.0]' || return 1
+  market_version_newer 1.2.1 1.2 || return 1
+  market_version_newer 1.2 1.2.0 && return 1
+  market_version_newer 1.2 1.3 && return 1
+  market_version_newer 1.2-beta 1.2; rc=$?
+  [ "$rc" -eq 2 ] || return 1
+  market_version_newer 99999999999999999999 100000000000000000000 && return 1
+  market_version_newer 99999999999999999999 99999999999999999998 || return 1
+  return 0
+}
+check "plugin versions compare numerically and refuse unknown formats" t_versions
 catalog_row() {
   printf 'Android,plugin,%s,%s,1.0,1,%s,icon,description,%s,21,%s,100\n' "$@"
 }
@@ -221,6 +235,28 @@ t_catalog_install() {
 }
 check "catalog install selects the matching ATAK version and enables emulator plugins" t_catalog_install
 
+run_catalog_list() {
+  # shellcheck disable=SC2034
+  ( set -euo pipefail
+    TAKWERX_APP=$REPO; TAKWERX_VERSION=$(cat "$REPO/VERSION")
+    . "$REPO/lib/common.sh"
+    eval "$(awk '/^market_list\(\) \(/{p=1} p{print} p&&/^\)/{exit}' "$REPO/takwerx")"
+    atak_version() { echo "${ATAK_VERSION:-5.8.0.5}"; }
+    market_list ) 2>&1
+}
+t_catalog_list() {
+  catalog_row com.atakmap.android.atmosphere.plugin Atmosphere 'https://github.com/takwerx/atmosphere/releases/download/v1/atmosphere.apk' "$sum58" 'com.atakmap.app@5.8.0.CIV' > "$FAKE_CATALOG"
+  catalog_row com.atakmap.android.other.plugin 'Other version' 'https://github.com/takwerx/other/releases/download/v1/other.apk' "$sum57" 'com.atakmap.app@5.7.0.CIV' >> "$FAKE_CATALOG"
+  printf 'Android,app,com.atakmap.app.civ,ATAK,1.0,1,atak.apk,icon,description,%s,21,com.atakmap.app@5.8.0.CIV,100\n' "$sum58" >> "$FAKE_CATALOG"
+  local o rc; o=$(run_catalog_list)
+  grep -q 'Atmosphere.*com.atakmap.android.atmosphere.plugin' <<<"$o" && ! grep -q 'Other version\|com.atakmap.app.civ' <<<"$o" || return 1
+  o=$(ATAK_VERSION=5.9.0.1 run_catalog_list); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'No catalog plugins for ATAK 5.9.0' <<<"$o" || return 1
+  o=$(FAKE_CATALOG_DOWN=1 run_catalog_list); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'Could not reach' <<<"$o"
+}
+check "catalog listing filters by ATAK version and reports empty or unreachable catalogs" t_catalog_list
+
 t_catalog_failures() {
   local o rc
   o=$(run_catalog missing); rc=$?
@@ -244,6 +280,59 @@ t_catalog_failures() {
 }
 check "catalog failures refuse unknown, ambiguous, untrusted or unchecked plugins" t_catalog_failures
 
+run_catalog_update() {
+  # shellcheck disable=SC2034
+  ( set -euo pipefail
+    TAKWERX_APP=$REPO; TAKWERX_VERSION=$(cat "$REPO/VERSION")
+    . "$REPO/lib/common.sh"
+    eval "$(awk '/^market_version_newer\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$REPO/takwerx")"
+    eval "$(awk '/^market_update\(\) \(/{p=1} p{print} p&&/^\)/{exit}' "$REPO/takwerx")"
+    atak_version() { echo 5.8.0.5; }
+    adb_sh() {
+      cat >/dev/null
+      case "$*" in
+        'pm list packages') printf '%s\n' "${FAKE_INSTALLED:-package:com.atakmap.android.atmosphere.plugin}" ;;
+        'dumpsys package '*) printf '    versionName=%s\n' "${FAKE_VERSION:-0.9}" ;;
+        *) return 1 ;;
+      esac
+    }
+    download() { echo "DOWNLOAD $1 SHA $3"; [ "${REJECT_DOWNLOAD:-0}" = 0 ] || exit 1; }
+    fake_adb() { echo "ADB $*"; [[ $* != *"${REJECT_PACKAGE:-no-such-package}"* ]]; }
+    atak_running() { [ "${FAKE_RUNNING:-1}" = 1 ]; }
+    atak_quit() { echo QUIT; }
+    atak_launch() { echo RESTART; }
+    runtime() { echo emulator; }
+    emu_focus_fix() { :; }
+    ADB=fake_adb; ADB_ENDPOINT=fake; TAKWERX_CACHE=$WORK/cache
+    market_update "$1" </dev/null ) 2>&1
+}
+t_catalog_update() {
+  local o rc
+  catalog_row com.atakmap.android.atmosphere.plugin Atmosphere 'https://github.com/takwerx/atmosphere/releases/download/v1/atmosphere.apk' "$sum58" 'com.atakmap.app@5.8.0.CIV' > "$FAKE_CATALOG"
+  catalog_row com.atakmap.android.traffic.plugin Traffic 'https://github.com/takwerx/traffic/releases/download/v1/traffic.apk' "$sum57" 'com.atakmap.app@5.8.0.CIV' >> "$FAKE_CATALOG"
+  o=$(FAKE_INSTALLED=$'package:com.atakmap.android.atmosphere.plugin\npackage:com.atakmap.android.traffic.plugin' run_catalog_update all)
+  [ "$(grep -c '^ADB .* --pkg ' <<<"$o")" = 2 ] && [ "$(grep -c '^QUIT$' <<<"$o")" = 1 ] && [ "$(grep -c '^RESTART$' <<<"$o")" = 1 ] || { echo "$o"; return 1; }
+  o=$(FAKE_VERSION=1.0 run_catalog_update atmosphere)
+  ! grep -q '^ADB\|^QUIT\|^RESTART' <<<"$o" && grep -q 'already current' <<<"$o" || return 1
+  o=$(FAKE_VERSION=1.1 run_catalog_update atmosphere)
+  ! grep -q '^ADB' <<<"$o" && grep -q 'already current or newer' <<<"$o" || return 1
+  o=$(FAKE_VERSION=1.0-beta run_catalog_update atmosphere); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'Cannot compare versions' <<<"$o" && ! grep -q '^ADB' <<<"$o" || return 1
+  o=$(FAKE_INSTALLED=package:com.other.plugin run_catalog_update atmosphere); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'not installed' <<<"$o" && ! grep -q '^ADB' <<<"$o" || return 1
+  o=$(REJECT_PACKAGE=com.atakmap.android.atmosphere.plugin run_catalog_update atmosphere); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'Android refused' <<<"$o" && grep -q '^RESTART$' <<<"$o" || return 1
+  o=$(FAKE_RUNNING=0 run_catalog_update atmosphere)
+  grep -q '^ADB .* --pkg com.atakmap.android.atmosphere.plugin' <<<"$o" && ! grep -q '^QUIT\|^RESTART' <<<"$o" || return 1
+  catalog_row com.atakmap.app.civ ATAK 'https://github.com/takwerx/atak/releases/download/v1/atak.apk' "$sum58" 'com.atakmap.app@5.8.0.CIV' > "$FAKE_CATALOG"
+  o=$(FAKE_INSTALLED=package:com.atakmap.app.civ run_catalog_update all); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'Refusing to update ATAK' <<<"$o" && ! grep -q '^ADB' <<<"$o" || return 1
+  catalog_row com.atakmap.android.atmosphere.plugin Atmosphere 'https://github.com/takwerx/atmosphere/releases/download/v1/atmosphere.apk' invalid 'com.atakmap.app@5.8.0.CIV' > "$FAKE_CATALOG"
+  o=$(run_catalog_update atmosphere); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'No valid SHA-256' <<<"$o" && ! grep -q '^ADB' <<<"$o"
+}
+check "updates only installed older plugins, rejects failures, and restarts ATAK once" t_catalog_update
+
 t_market_dispatch() {
   local o rc
   o=$(
@@ -252,15 +341,21 @@ t_market_dispatch() {
       die() { echo "$*" >&2; exit 1; }
       android_up() { echo UP; }
       market_install() { echo MARKET; }
+      market_list() { echo LIST; }
       market_plugin_install() { echo "PLUGIN $1"; }
+      market_update() { echo "UPDATE $1"; }
       cmd_market "$@" ) 2>&1
   ); rc=$?
   if [ "$#" -eq 0 ]; then [[ $o == *MARKET* ]] && [[ $o != *PLUGIN* ]]; return; fi
+  if [ "$1" = list ] && [ "$#" -eq 1 ]; then [[ $o == *LIST* ]]; return; fi
   if [ "$1" = install ] && [ "$#" -eq 2 ] && [ "$2" = 'Map Depot' ]; then [[ $o == *'PLUGIN Map Depot'* ]]; return; fi
+  if [ "$1" = update ] && [ "$#" -eq 2 ] && [ "$2" = all ]; then [[ $o == *'UPDATE all'* ]]; return; fi
   [ "$rc" -ne 0 ] && [[ $o == *Usage* ]] && [[ $o != *UP* ]]
 }
 check "market without arguments keeps installing the Market app" t_market_dispatch
+check "market list dispatches to catalog listing" t_market_dispatch list
 check "market install forwards a quoted plugin name" t_market_dispatch install 'Map Depot'
+check "market update forwards all" t_market_dispatch update all
 check "invalid market arguments fail before Android starts" t_market_dispatch install
 
 [ "$FAILS" -eq 0 ] || { echo "$FAILS check(s) failed"; exit 1; }

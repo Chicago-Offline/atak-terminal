@@ -56,6 +56,12 @@ it, and updating the hash together with the version.
   only exact plugin-API matches and verifies the catalog hash, but unlike the Market UI does
   not independently check the TAK signing certificate. Verified 2026-11-30 against the live
   5.8.0.CIV catalog and the Market's `MarketCatalog` and `ApkInstaller`.
+- **Plugin updates** compare the catalog's numeric version name against the installed package's
+  version name, not `versionCode`, which TAK-signed plugin releases may reuse. Android's
+  `adb install -r -g --pkg PACKAGE` checks the APK package and rejects incompatible replacement
+  signatures; an incorrect `--pkg` was refused on the Android 15 emulator on 2026-11-30. The
+  CLI checks the catalog hash but does not independently check the APK's version name or TAK
+  certificate, so it relies on the catalog to identify the release.
 - **GitHub's API gives 60 calls an hour per address with no token** (docs.github.com, REST API rate
   limits). Behind a shared address (office, hotspot, VPN) the answer is HTTP 403 with
   "API rate limit exceeded". The github.com pages are not under that limit, so `market_asset_url`
