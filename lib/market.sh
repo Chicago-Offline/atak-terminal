@@ -90,6 +90,88 @@ market_asset_url() {
   return 3
 }
 
+# market_catalog_fetch VER prints the path of the cached product.inf for ATAK VER.
+# One fetch per run; the file is small (~16 KB) and the Market itself refuses anything larger
+# than 1 MiB, so the same cap applies here.
+market_catalog_fetch() {
+  local ver=$1 dest="$TAKWERX_CACHE/catalog-$ver.CIV.inf"
+  if [ ! -s "$dest" ]; then
+    curl -fsSL --max-time 30 --max-filesize 1048576 \
+      -o "$dest.part" "$MARKET_CATALOG_BASE/$ver.CIV/product.inf" 2>/dev/null \
+      || { rm -f "$dest.part"; return 1; }
+    mv "$dest.part" "$dest"
+  fi
+  printf '%s\n' "$dest"
+}
+
+# market_plugin_install NAME: install one Market plugin by package name ("com.atakmap.android.
+# evaczone.plugin") or by the label the Market shows ("Evac Zone"), case-insensitively.
+#
+# This does NOT drive the Market's UI. A Market install hands the APK to Android's package
+# installer, which puts up its own install/load/done screens - three taps that cannot be
+# scripted reliably (measured 2026-12-07: installerPackageName=com.google.android.packageinstaller,
+# originatingPackageName=com.atakmap.app.civ). The catalog rows carry the same absolute GitHub
+# release URL and SHA-256 the Market would use, so this fetches and installs the APK directly
+# and then answers ATAK's load question the way market_install does.
+#
+# product.inf columns (its own header line says so):
+#   1 platform  2 type  3 package  4 label  5 version  6 revision  7 apk  8 icon
+#   9 description  10 apk sha-256  11 os requirement  12 tak prereq  13 apk size
+market_plugin_install() {
+  local want=$1 ver inf row n pkg label url sha apk
+  ver=$(atak_version | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)
+  if [ -z "$ver" ]; then warn "ATAK is not installed; plugins are installed after ATAK"; return 0; fi
+  inf=$(market_catalog_fetch "$ver") || {
+    warn "Could not read the Market catalog for ATAK $ver ($MARKET_CATALOG_BASE/$ver.CIV/product.inf)"
+    return 0
+  }
+  # Exact match on package or label first; only fall back to a substring so that "Evac" works
+  # but "Grid" cannot silently install the wrong plugin.
+  row=$(awk -F, -v w="$want" 'BEGIN{ lw=tolower(w) } $1=="Android" && $2=="plugin" &&
+        (tolower($3)==lw || tolower($4)==lw) { print; exit }' "$inf")
+  if [ -z "$row" ]; then
+    n=$(awk -F, -v w="$want" 'BEGIN{ lw=tolower(w) } $1=="Android" && $2=="plugin" &&
+        (index(tolower($3),lw) || index(tolower($4),lw)) { c++ } END{ print c+0 }' "$inf")
+    if [ "$n" -eq 1 ]; then
+      row=$(awk -F, -v w="$want" 'BEGIN{ lw=tolower(w) } $1=="Android" && $2=="plugin" &&
+            (index(tolower($3),lw) || index(tolower($4),lw)) { print; exit }' "$inf")
+    elif [ "$n" -gt 1 ]; then
+      warn "\"$want\" matches $n plugins in the ATAK $ver catalog; name one of them:"
+      awk -F, -v w="$want" 'BEGIN{ lw=tolower(w) } $1=="Android" && $2=="plugin" &&
+          (index(tolower($3),lw) || index(tolower($4),lw)) { printf "    %s (%s)\n", $4, $3 }' "$inf" >&2
+      return 0
+    else
+      warn "No plugin named \"$want\" in the ATAK $ver catalog. Available:"
+      awk -F, '$1=="Android" && $2=="plugin" { printf "    %s (%s)\n", $4, $3 }' "$inf" | sort >&2
+      return 0
+    fi
+  fi
+  pkg=$(printf '%s' "$row" | cut -d, -f3)
+  label=$(printf '%s' "$row" | cut -d, -f4)
+  url=$(printf '%s' "$row" | cut -d, -f7)
+  sha=$(printf '%s' "$row" | cut -d, -f10)
+  # A row may list the APK relative to the catalog, the way the icons are listed.
+  case "$url" in
+    https://*) ;;
+    http://*|*://*) warn "Refused $label: the catalog lists it at $url, which is not https"; return 0 ;;
+    *) url="$MARKET_CATALOG_BASE/$ver.CIV/$url" ;;
+  esac
+  if ! [[ $sha =~ ^[0-9a-f]{64}$ ]]; then
+    warn "Refused $label: the catalog lists no SHA-256 for its APK, so it cannot be checked"
+    return 0
+  fi
+  step "$label ($pkg) for ATAK $ver"
+  apk="$TAKWERX_CACHE/$(basename "$url")"
+  download "$url" "$apk" "$sha" "the Market catalog lists"
+  "$ADB" -s "$ADB_ENDPOINT" install -r -g "$apk" >/dev/null || { warn "$label install failed"; return 0; }
+  ok "$label $(printf '%s' "$row" | cut -d, -f5 | awk '{print $1}') installed"
+  # Installed is not loaded: ATAK leaves a sideloaded plugin inert until its "should load"
+  # entry exists and it has been restarted.
+  if atak_plugin_enable "$pkg"; then
+    atak_plugin_load_verify "$pkg" || true
+  fi
+}
+
 market_install() {
   local ver url sha apk rc=0
   ver=$(atak_version | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)

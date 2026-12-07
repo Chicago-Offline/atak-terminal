@@ -36,6 +36,10 @@ VOLUME_NAME=takwerx-data
 ADB_ENDPOINT=127.0.0.1:5555
 ATAK_PACKAGE=com.atakmap.app.civ   # ATAK-CIV; the mil build is com.atakmap.app
 MARKET_PACKAGE=com.atakmap.android.takwerxmarket.plugin
+# The Market's plugin catalog. One product.inf per ATAK target, named <target>.CIV - the same
+# layout takwerx/atak-plugins' scripts/check-depot-catalog.sh reads. The rows carry absolute
+# GitHub release URLs and a SHA-256 per APK, so a plugin can be installed without the Market UI.
+MARKET_CATALOG_BASE=${MARKET_CATALOG_BASE:-https://mapdepot.takwerx.org/depot}
 
 # shellcheck source=../versions.env
 . "$TAKWERX_APP/versions.env"
