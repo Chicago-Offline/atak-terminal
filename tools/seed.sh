@@ -195,6 +195,14 @@ if [ -n "$EMIT_HAT" ]; then
     printf '  <preference version="1" name="com.atakmap.app_preferences">\n'
     while IFS=$'\t' read -r kind name value; do
       [ -n "$kind" ] || continue
+      # NEVER put an API key in a hat. Hats are a sharing format (QR / file
+      # handoff), and a key in one leaks the moment the hat is passed on. The
+      # key is also useless there: a hat cannot carry basemaps, so the imagery
+      # it would unlock is installed per-device by the basemap pass above.
+      # Caught 2026-12-07 after the first emit wrote mapdepot.key.carto in clear.
+      case "$name" in
+        mapdepot.key.*) continue ;;
+      esac
       case "$kind" in
         bool)   cls='class java.lang.Boolean' ;;
         int)    cls='class java.lang.Integer' ;;
