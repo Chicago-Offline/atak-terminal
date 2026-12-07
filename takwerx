@@ -49,8 +49,11 @@ takwerx $TAKWERX_VERSION: ATAK on your desktop
   takwerx app                 rebuild the app icon in Applications (name, icon, launcher)
   takwerx datapackage FILE    import a data package zip
   takwerx enroll LINK|PICTURE enrol ATAK from a tak:// link or a TAK Portal QR picture
-  takwerx provision [--enroll URL|FILE] [--prefs-url URL|FILE] [--seed FILE]
+  takwerx provision [--enroll URL|FILE] [--prefs-url URL|FILE] [--seed FILE] [--accept-eula]
                              install plugins, enroll, apply a preference link, seed settings
+                             --accept-eula accepts ATAK's licence and pre-grants the Android
+                             permission prompts so first run needs nobody at the screen.
+                             Emulator only, and never the default: it agrees on your behalf.
   takwerx seed [--conf FILE] [--dry-run]  seed preferences and Map Depot basemaps from a config file
   takwerx atlas enroll [--check] QR_FILE  experimental ATLAS MDM enrollment (macOS emulator)
   takwerx display PRESET      screen (emulator: fit this Mac's screen) | ultra | tablet | desktop | phone | WIDTHxHEIGHT@DPI

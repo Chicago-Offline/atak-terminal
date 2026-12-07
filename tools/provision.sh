@@ -43,6 +43,9 @@ fi
 ENROLL_URL=''
 PREFS_URL=''
 SEED_CONF=''
+# Answer ATAK's first-run EULA and Android's permission prompts from the host.
+# Emulator-only, and off by default: it accepts a licence on your behalf.
+ACCEPT_EULA=''
 # Comma-separated Market plugin names; empty = install all Market defaults
 PLUGINS=''
 
@@ -71,6 +74,7 @@ while [ $# -gt 0 ]; do
     --prefs-url) PREFS_URL=$2;  shift 2 ;;
     --seed)   SEED_CONF=$2;  shift 2 ;;
     --plugins) PLUGINS=$2;   shift 2 ;;
+    --accept-eula) ACCEPT_EULA=1; shift ;;
     --) shift; break ;;
     -*) die "Unknown option: $1" ;;
     *)  break ;;
@@ -109,6 +113,10 @@ atak_installed || die "ATAK is not installed. Run: takwerx apk"
 # emulator window, read a licence and tap is not reliably done inside two minutes.
 # So: say plainly what we are waiting on, and give them EULA_WAIT_S to do it.
 # (2026-12-07: this timeout fired on a real run while the dialog sat untouched.)
+if [ -n "$ACCEPT_EULA" ]; then
+  atak_accept_eula
+fi
+
 step "provision: waiting for ATAK first run (EULA)"
 prefs="/data/data/$ATAK_PACKAGE/shared_prefs/${ATAK_PACKAGE}_preferences.xml"
 atak_launch
