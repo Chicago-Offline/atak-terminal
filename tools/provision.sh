@@ -40,15 +40,34 @@ fi
 # --- Defaults ----------------------------------------------------------------
 
 ENROLL_URL=''
+PREFS_URL=''
 SEED_CONF=''
 # Comma-separated Market plugin names; empty = install all Market defaults
 PLUGINS=''
 
 # --- Argument parsing --------------------------------------------------------
 
+# A tak:// URL carries a bearer token in its query string, and anything passed as
+# an argument is visible to every user on the box via `ps`, then kept in shell
+# history. Both flags therefore also accept a FILE holding the URL (mode 600).
+resolve_tak_url() {
+  local arg=$1 url
+  case "$arg" in tak://*) printf '%s' "$arg"; return 0 ;; esac
+  if [ -f "$arg" ]; then
+    case "$arg" in
+      *.png|*.jpg|*.jpeg) printf '%s' "$arg"; return 0 ;;  # QR image; enroll() decodes it
+    esac
+    url=$(grep -m1 '^tak://' "$arg" || true)
+    [ -n "$url" ] || die "No tak:// URL found in $arg"
+    printf '%s' "$url"; return 0
+  fi
+  die "Not a tak:// URL, a file containing one, or a QR image: $arg"
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --enroll) ENROLL_URL=$2; shift 2 ;;
+    --enroll)    ENROLL_URL=$2; shift 2 ;;
+    --prefs-url) PREFS_URL=$2;  shift 2 ;;
     --seed)   SEED_CONF=$2;  shift 2 ;;
     --plugins) PLUGINS=$2;   shift 2 ;;
     --) shift; break ;;
@@ -60,10 +79,14 @@ done
 # --- Validation --------------------------------------------------------------
 
 if [ -n "$ENROLL_URL" ]; then
-  case "$ENROLL_URL" in
-    tak://*) ;;
-    *.png|*.jpg|*.jpeg) [ -f "$ENROLL_URL" ] || die "QR image not found: $ENROLL_URL" ;;
-    *) die "Enroll arg must be a tak:// link or a QR image file" ;;
+  ENROLL_URL=$(resolve_tak_url "$ENROLL_URL")
+fi
+
+if [ -n "$PREFS_URL" ]; then
+  PREFS_URL=$(resolve_tak_url "$PREFS_URL")
+  case "$PREFS_URL" in
+    *com.atakmap.app/preference*) ;;
+    *) die "--prefs-url must be a tak://com.atakmap.app/preference link" ;;
   esac
 fi
 
@@ -107,6 +130,20 @@ if [ -n "$ENROLL_URL" ]; then
   step "provision: enrolling ATAK"
   enroll "$ENROLL_URL"
   ok "Enroll link sent — complete the cert download prompt inside ATAK"
+fi
+
+# Preference links are applied AFTER enrolment on purpose: repoStartupSync and
+# atakUpdateServerUrl describe the server this device just enrolled with, and the
+# enrolment flow itself rewrites connection preferences. Applying them first lets
+# enrolment overwrite them.
+if [ -n "$PREFS_URL" ]; then
+  step "provision: applying preference link"
+  # ATAK registers the whole tak: scheme to ATAKActivity (VIEW), so a preference
+  # link rides the same intent path as an enrolment link.
+  tak_link_open "$PREFS_URL"
+  # Log the path only - the query string holds values we do not want in a log.
+  ok "Sent to ATAK: ${PREFS_URL%%\?*}"
+  sleep 8
 fi
 
 if [ -n "$SEED_CONF" ]; then
