@@ -47,6 +47,8 @@ takwerx $TAKWERX_VERSION: ATAK on your desktop
   takwerx app                 rebuild the app icon in Applications (name, icon, launcher)
   takwerx datapackage FILE    import a data package zip
   takwerx enroll LINK|PICTURE enrol ATAK from a tak:// link or a TAK Portal QR picture
+  takwerx provision [--enroll URL] [--seed FILE]  install plugins, enroll, and seed settings in one pass
+  takwerx seed [--conf FILE] [--dry-run]  seed preferences and Map Depot basemaps from a config file
   takwerx atlas enroll [--check] QR_FILE  experimental ATLAS MDM enrollment (macOS emulator)
   takwerx display PRESET      screen (emulator: fit this Mac's screen) | ultra | tablet | desktop | phone | WIDTHxHEIGHT@DPI
   takwerx fullscreen [on|off] emulator: Android on the whole screen, menu bar and Dock hidden; Ctrl+Cmd+F switches
@@ -528,6 +530,8 @@ cmd_app()         { app_build; }
 # After ATAK lands, the app (and so the running emulator, which is the same app) takes its art.
 icons_refresh()   { app_build; }
 cmd_enroll() { [ -n "${1:-}" ] || die "Usage: takwerx enroll 'tak://...' or takwerx enroll QR.png"; android_up; enroll "$1"; }
+cmd_provision() { android_up; bash "$TAKWERX_APP/tools/provision.sh" "$@"; }
+cmd_seed()      { android_up; bash "$TAKWERX_APP/tools/seed.sh" "$@"; }
 cmd_atlas() {
   local action=${1:-} qr
   [ "$#" -gt 0 ] && shift
@@ -804,6 +808,8 @@ main() {
     app)         cmd_app ;;
     datapackage) cmd_datapackage "$@" ;;
     enroll)      cmd_enroll "$@" ;;
+    provision)   cmd_provision "$@" ;;
+    seed)        cmd_seed "$@" ;;
     atlas)       cmd_atlas "$@" ;;
     display)     cmd_display "$@" ;;
     location)    cmd_location "$@" ;;

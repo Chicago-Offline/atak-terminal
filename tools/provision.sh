@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# tools/provision.sh — full ATAK Terminal provisioning for a named profile.
+#
+# Usage (via the takwerx CLI):
+#   takwerx provision [--enroll URL] [--seed FILE] [--plugins PLUGIN,...]
+#
+# Or standalone (sources takwerx lib):
+#   bash tools/provision.sh [--enroll 'tak://...'] [--seed tools/seed-default.conf]
+#
+# Workflow:
+#   1. Bring Android up (android_up)
+#   2. Ensure ATAK is installed; if not, die with guidance
+#   3. Wait for ATAK's first run (AgreedToEULA pref) so the Market plugin sticks
+#   4. Install plugins from the Market (all 7 chioff defaults, or --plugins list)
+#   5. Enroll from a tak:// link if --enroll supplied
+#   6. Seed preferences and basemaps if --seed supplied
+#
+# Separating enroll from provision lets you provision a shared "base" image and then
+# issue per-user enroll URLs — the one-liner: takwerx provision --enroll 'tak://...'
+
+set -euo pipefail
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+TAKWERX_APP=$(cd "$SCRIPT_DIR/.." && pwd)
+# shellcheck source=../lib/common.sh
+. "$TAKWERX_APP/lib/common.sh"
+# shellcheck source=../lib/android.sh
+. "$TAKWERX_APP/lib/android.sh"
+[ "$(uname -s)" = Darwin ] && . "$TAKWERX_APP/lib/host-macos.sh"
+. "$TAKWERX_APP/lib/emulator.sh"
+. "$TAKWERX_APP/lib/vm.sh"
+
+# --- Defaults ----------------------------------------------------------------
+
+ENROLL_URL=''
+SEED_CONF=''
+# Comma-separated Market plugin names; empty = install all Market defaults
+PLUGINS=''
+
+# --- Argument parsing --------------------------------------------------------
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --enroll) ENROLL_URL=$2; shift 2 ;;
+    --seed)   SEED_CONF=$2;  shift 2 ;;
+    --plugins) PLUGINS=$2;   shift 2 ;;
+    --) shift; break ;;
+    -*) die "Unknown option: $1" ;;
+    *)  break ;;
+  esac
+done
+
+# --- Validation --------------------------------------------------------------
+
+if [ -n "$ENROLL_URL" ]; then
+  case "$ENROLL_URL" in
+    tak://*) ;;
+    *.png|*.jpg|*.jpeg) [ -f "$ENROLL_URL" ] || die "QR image not found: $ENROLL_URL" ;;
+    *) die "Enroll arg must be a tak:// link or a QR image file" ;;
+  esac
+fi
+
+if [ -n "$SEED_CONF" ]; then
+  [ -f "$SEED_CONF" ] || die "Seed config not found: $SEED_CONF"
+fi
+
+# --- Main --------------------------------------------------------------------
+
+step "provision: bringing Android up"
+android_up
+
+atak_installed || die "ATAK is not installed. Run: takwerx apk"
+
+step "provision: waiting for ATAK first run (EULA)"
+prefs="/data/data/$ATAK_PACKAGE/shared_prefs/${ATAK_PACKAGE}_preferences.xml"
+atak_launch
+for i in $(seq 1 120); do
+  if adb_sh "grep -q 'name=\"AgreedToEULA\" value=\"true\"' $prefs 2>/dev/null && echo yes" 2>/dev/null | grep -q yes; then
+    ok "ATAK is past first run"
+    break
+  fi
+  [ "$i" -lt 120 ] || die "ATAK did not complete first run after 120 s"
+  sleep 1
+done
+
+step "provision: installing plugins from the Market"
+if [ -n "$PLUGINS" ]; then
+  IFS=',' read -ra plugin_list <<< "$PLUGINS"
+  for plugin in "${plugin_list[@]}"; do
+    plugin=$(printf '%s' "$plugin" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -n "$plugin" ] || continue
+    market_plugin_install "$plugin"
+  done
+else
+  # Install all Market defaults for this ATAK version
+  market_install
+fi
+
+if [ -n "$ENROLL_URL" ]; then
+  step "provision: enrolling ATAK"
+  enroll "$ENROLL_URL"
+  ok "Enroll link sent — complete the cert download prompt inside ATAK"
+fi
+
+if [ -n "$SEED_CONF" ]; then
+  step "provision: seeding preferences and basemaps"
+  bash "$TAKWERX_APP/tools/seed.sh" --conf "$SEED_CONF"
+fi
+
+ok "provision complete (ATAK $(atak_version))"
