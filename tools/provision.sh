@@ -19,15 +19,23 @@
 # issue per-user enroll URLs — the one-liner: takwerx provision --enroll 'tak://...'
 
 set -euo pipefail
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-TAKWERX_APP=$(cd "$SCRIPT_DIR/.." && pwd)
-# shellcheck source=../lib/common.sh
-. "$TAKWERX_APP/lib/common.sh"
-# shellcheck source=../lib/android.sh
-. "$TAKWERX_APP/lib/android.sh"
-[ "$(uname -s)" = Darwin ] && . "$TAKWERX_APP/lib/host-macos.sh"
-. "$TAKWERX_APP/lib/emulator.sh"
-. "$TAKWERX_APP/lib/vm.sh"
+# Sourced in the same order the takwerx CLI uses: host-*.sh defines SCRCPY_DIR,
+# which android.sh reads at source time (android.sh:9). Sourcing android before
+# host died with "SCRCPY_DIR: unbound variable" under set -u (2026-12-07).
+# When invoked through `takwerx seed`/`takwerx provision` the libs are already
+# loaded, so only re-source for a standalone `bash tools/<script>.sh` run.
+if [ -z "${TAKWERX_APP:-}" ]; then
+  SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  TAKWERX_APP=$(cd "$SCRIPT_DIR/.." && pwd)
+  . "$TAKWERX_APP/lib/common.sh"
+  case "$HOST_OS" in
+    macos) . "$TAKWERX_APP/lib/host-macos.sh" ;;
+    linux) . "$TAKWERX_APP/lib/host-linux.sh" ;;
+  esac
+  . "$TAKWERX_APP/lib/vm.sh"
+  . "$TAKWERX_APP/lib/android.sh"
+  . "$TAKWERX_APP/lib/emulator.sh"
+fi
 
 # --- Defaults ----------------------------------------------------------------
 

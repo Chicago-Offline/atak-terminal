@@ -20,25 +20,35 @@
 # Relay (chioff) — 2026-12-07
 
 set -euo pipefail
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-TAKWERX_APP=$(cd "$SCRIPT_DIR/.." && pwd)
-# shellcheck source=../lib/common.sh
-. "$TAKWERX_APP/lib/common.sh"
-# shellcheck source=../lib/android.sh
-. "$TAKWERX_APP/lib/android.sh"
-[ "$(uname -s)" = Darwin ] && . "$TAKWERX_APP/lib/host-macos.sh"
-. "$TAKWERX_APP/lib/emulator.sh"
-. "$TAKWERX_APP/lib/vm.sh"
+# Sourced in the same order the takwerx CLI uses: host-*.sh defines SCRCPY_DIR,
+# which android.sh reads at source time (android.sh:9). Sourcing android before
+# host died with "SCRCPY_DIR: unbound variable" under set -u (2026-12-07).
+# When invoked through `takwerx seed`/`takwerx provision` the libs are already
+# loaded, so only re-source for a standalone `bash tools/<script>.sh` run.
+if [ -z "${TAKWERX_APP:-}" ]; then
+  SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  TAKWERX_APP=$(cd "$SCRIPT_DIR/.." && pwd)
+  . "$TAKWERX_APP/lib/common.sh"
+  case "$HOST_OS" in
+    macos) . "$TAKWERX_APP/lib/host-macos.sh" ;;
+    linux) . "$TAKWERX_APP/lib/host-linux.sh" ;;
+  esac
+  . "$TAKWERX_APP/lib/vm.sh"
+  . "$TAKWERX_APP/lib/android.sh"
+  . "$TAKWERX_APP/lib/emulator.sh"
+fi
 
 # --- Options -----------------------------------------------------------------
 
 SEED_CONF="${TAKWERX_APP}/tools/seed-default.conf"
 DRY_RUN=0
+EMIT_HAT=''
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --conf)    SEED_CONF="${2:?}"; shift 2 ;;
-    --dry-run) DRY_RUN=1; shift ;;
+    --conf)     SEED_CONF="${2:?}"; shift 2 ;;
+    --emit-hat) EMIT_HAT="${2:?}"; shift 2 ;;
+    --dry-run)  DRY_RUN=1; shift ;;
     --) shift; break ;;
     -*) die "Unknown option: $1" ;;
     *)  break ;;
@@ -160,6 +170,51 @@ PY
       && printf '\033[32minstalled%s\033[0m\n' "$([ -n "$kprov" ] && echo " (key applied)")" \
       || printf '\033[31mpush failed\033[0m\n'
   done < "$BASEMAPS"
+fi
+
+# --- Emit a TAK Hats .pref instead of writing live prefs ---------------------
+#
+# TAK Hats (Hellikandra/ATAK-Plugin-Hats) reads one .pref per hat from
+# /sdcard/atak/tools/hats/ and switches between them WITHOUT restarting ATAK.
+# A hat cannot carry imagery or basemaps - the manual is explicit that map data,
+# imagery and overlays stay on the device - so the basemap pass above still has
+# to run once per device. A hat CAN carry any ATAK preference key, which is
+# exactly what an overlay profile is made of.
+#
+# Format verified against ATAK's own data-package preference parser,
+# macTAK dev/g1/headless/test/DataPackageSelfTest.java:
+#   <preferences><preference version="1" name="GROUP">
+#     <entry key="K" class="class java.lang.Boolean">true</entry>
+
+if [ -n "$EMIT_HAT" ]; then
+  HATDIR=/sdcard/atak/tools/hats
+  out="$TMP/${EMIT_HAT}.pref"
+  {
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    printf '%s\n' '<preferences>'
+    printf '  <preference version="1" name="com.atakmap.app_preferences">\n'
+    while IFS=$'\t' read -r kind name value; do
+      [ -n "$kind" ] || continue
+      case "$kind" in
+        bool)   cls='class java.lang.Boolean' ;;
+        int)    cls='class java.lang.Integer' ;;
+        string) cls='class java.lang.String'  ;;
+        *)      continue ;;
+      esac
+      esc=$(printf '%s' "$value" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+      printf '    <entry key="%s" class="%s">%s</entry>\n' "$name" "$cls" "$esc"
+    done < "$PREF_SPEC"
+    printf '  </preference>\n'
+    printf '%s\n' '</preferences>'
+  } > "$out"
+
+  step "emitting hat '${EMIT_HAT}'"
+  adb_sh "mkdir -p $HATDIR" >/dev/null 2>&1 || true
+  adb_ push "$out" "$HATDIR/${EMIT_HAT}.pref" >/dev/null 2>&1 \
+    || die "could not push hat to $HATDIR"
+  ok "hat written: $HATDIR/${EMIT_HAT}.pref ($(grep -c '<entry' "$out") entries)"
+  printf '    Open TAK Hats in ATAK and tap Refresh, then Wear to switch.\n'
+  exit 0
 fi
 
 # --- Preferences -------------------------------------------------------------
