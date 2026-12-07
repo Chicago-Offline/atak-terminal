@@ -612,3 +612,25 @@ ip_location() {
   json=$(curl -fsSL --max-time 10 https://ipinfo.io/json 2>/dev/null) || return 1
   printf '%s' "$json" | sed -nE 's/.*"loc": *"([-0-9.]+),([-0-9.]+)".*/\1,\2,5000/p' | head -n1 | grep .
 }
+
+# Moved out of the takwerx CLI 2026-12-07: tools/provision.sh runs in its own bash
+# process and could not see them. Defined here, both the CLI and tools/*.sh get them.
+require_installed() {
+  if [ "$(runtime)" = emulator ]; then emu_installed || die "Not installed yet. Run: takwerx init"; return 0; fi
+  [ -x "$LIMACTL" ] || die "Not installed yet. Run: takwerx init"
+  vm_exists || die "No VM yet. Run: takwerx init"
+}
+
+# Bring Android up without opening the window; used by up, apk, plugin, market.
+android_up() {
+  if [ "$(runtime)" = emulator ]; then emu_up; return 0; fi
+  require_installed
+  vm_start
+  container_start
+  if ! android_online || ! android_booted; then
+    step "Waiting for Android to boot"
+    android_wait 300 || die "Android did not come up within 5 minutes. Try: takwerx logs --container"
+  fi
+  ok "Android is up"
+  android_provision
+}

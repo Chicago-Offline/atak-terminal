@@ -35,6 +35,7 @@ if [ -z "${TAKWERX_APP:-}" ]; then
   . "$TAKWERX_APP/lib/vm.sh"
   . "$TAKWERX_APP/lib/android.sh"
   . "$TAKWERX_APP/lib/emulator.sh"
+  . "$TAKWERX_APP/lib/market.sh"
 fi
 
 # --- Defaults ----------------------------------------------------------------
@@ -101,16 +102,31 @@ android_up
 
 atak_installed || die "ATAK is not installed. Run: takwerx apk"
 
+# First run is a HUMAN gate: ATAK shows an "EULA Acceptance" dialog and nothing
+# proceeds until someone taps "I agree." on the device. The old loop was 120
+# iterations and died with a bare "did not complete first run after 120 s" - which
+# reads like a hang, not like "go tap the screen". A person who has to find the
+# emulator window, read a licence and tap is not reliably done inside two minutes.
+# So: say plainly what we are waiting on, and give them EULA_WAIT_S to do it.
+# (2026-12-07: this timeout fired on a real run while the dialog sat untouched.)
 step "provision: waiting for ATAK first run (EULA)"
 prefs="/data/data/$ATAK_PACKAGE/shared_prefs/${ATAK_PACKAGE}_preferences.xml"
 atak_launch
-for i in $(seq 1 120); do
+: "${EULA_WAIT_S:=900}"
+eula_deadline=$(( $(date +%s) + EULA_WAIT_S ))
+eula_nagged=0
+while :; do
   if adb_sh "grep -q 'name=\"AgreedToEULA\" value=\"true\"' $prefs 2>/dev/null && echo yes" 2>/dev/null | grep -q yes; then
     ok "ATAK is past first run"
     break
   fi
-  [ "$i" -lt 120 ] || die "ATAK did not complete first run after 120 s"
-  sleep 1
+  if [ "$eula_nagged" -eq 0 ]; then
+    warn "ATAK is showing its EULA. Accept it on the device ('I agree.') to continue."
+    warn "Waiting up to ${EULA_WAIT_S}s; override with EULA_WAIT_S=<seconds>."
+    eula_nagged=1
+  fi
+  [ "$(date +%s)" -lt "$eula_deadline" ] || die "ATAK is still on the EULA screen after ${EULA_WAIT_S}s. Accept it on the device, then re-run."
+  sleep 2
 done
 
 step "provision: installing plugins from the Market"
