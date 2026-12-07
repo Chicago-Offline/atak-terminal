@@ -836,7 +836,9 @@ tak_link_confirm() {
       # reads <map /> on a device that is enrolled and pinging (2026-12-07).
       # Do not just grep logcat for the hostname either - a rejection names it too.
       for i in $(seq 1 "${ENROLL_WAIT_S:-60}"); do
-        adb_sh "logcat -d" 2>/dev/null | grep -q "ssl:$host" && { seen=1; break; }
+        # -t bounds the read: a bare "logcat -d" dumps the entire ring buffer,
+        # and doing that 60 times over made this loop crawl (2026-12-07).
+        adb_sh "logcat -d -t 400" 2>/dev/null | grep -q "ssl:$host" && { seen=1; break; }
         case "$(ui_dump 2>/dev/null | ui_texts | tr '\n' '|')" in
           *"Registration failed"*|*"Invalid credentials"*|*"Enrollment failed"*)
             die "TAK Server rejected the enrolment. The token has most likely expired." ;;
@@ -875,4 +877,32 @@ for k in missing:
     print("  not applied: %s" % k)
 sys.exit(1 if missing else 0)
 PY
+}
+# ATAK's clean-install device-setup wizard.
+#
+# It sits in front of everything, so a tak:// link fired while it is up never
+# produces its dialog: on 2026-12-07 the enrolment link was accepted and logged
+# as "uri processing", and then went nowhere, because this wizard owned the
+# screen. Getting past the EULA is NOT the same as being past first run.
+atak_dismiss_setup_wizard() {
+  local dump xy f i tries
+  # Wait for it to show up at all. A device that has run before never shows it.
+  for i in $(seq 1 "${WIZARD_WAIT_S:-30}"); do
+    dump=$(ui_dump || true)
+    case $dump in *"TAK Device Setup"*) break ;; esac
+    [ "$i" -lt "${WIZARD_WAIT_S:-30}" ] || return 0
+    sleep 1
+  done
+  for tries in 1 2 3 4 5; do
+    dump=$(ui_dump || true)
+    case $dump in *"TAK Device Setup"*) ;; *) ok "ATAK's first-run device setup wizard is dismissed"; return 0 ;; esac
+    f=$(mktemp) || die "mktemp failed"
+    printf '%s' "$dump" > "$f"
+    xy=$(ui_node_center 'text="Done"' "$f" 2>/dev/null) || xy=''
+    rm -f "$f"
+    [ -n "$xy" ] || { warn "ATAK's setup wizard is up but has no Done button to tap"; return 0; }
+    adb_sh "input tap $xy" >/dev/null 2>&1
+    sleep 3
+  done
+  warn "ATAK's setup wizard is still on screen after 5 attempts"
 }

@@ -137,6 +137,10 @@ while :; do
   sleep 2
 done
 
+# A clean install shows a first-run device-setup wizard that owns the screen.
+# tak:// links fired behind it are accepted but their dialogs never render.
+atak_dismiss_setup_wizard || true
+
 step "provision: installing plugins from the Market"
 if [ -n "$PLUGINS" ]; then
   IFS=',' read -ra plugin_list <<< "$PLUGINS"
