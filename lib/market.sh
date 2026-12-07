@@ -109,4 +109,9 @@ market_install() {
   "$ADB" -s "$ADB_ENDPOINT" install -r -g "$apk" >/dev/null || { warn "Market install failed"; return 0; }
   config_set MARKET_APK "$apk"
   ok "Market $(basename "$apk" | sed -nE 's/.*Market-([0-9.]+)--.*/\1/p') installed"
+  # Installed is not loaded. ATAK leaves a freshly sideloaded plugin inert behind an
+  # unanswered load prompt, and an unloaded Market has no UI and can install nothing.
+  if atak_plugin_enable "$MARKET_PACKAGE"; then
+    atak_plugin_load_verify "$MARKET_PACKAGE" || true
+  fi
 }

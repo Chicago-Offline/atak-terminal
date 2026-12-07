@@ -680,6 +680,9 @@ else:
 ET.indent(tree, space="    ")
 tree.write(path, encoding="utf-8", xml_declaration=True)
 PY
+  # Without this the helper can die (bad kind, unparseable XML) and the unmodified file is
+  # pushed back as if the write had worked - a silent no-op that reads as success.
+  [ $? -eq 0 ] || { rm -rf "$tmp"; die "editing the prefs file failed for key $key"; }
 
   adb_ push "$tmp/p.xml" /data/local/tmp/atakpref_one.xml >/dev/null 2>&1 \
     || { rm -rf "$tmp"; die "adb push of the prefs file failed"; }
@@ -905,4 +908,78 @@ atak_dismiss_setup_wizard() {
     sleep 3
   done
   warn "ATAK's setup wizard is still on screen after 5 attempts"
+}
+
+# ATAK registers a sideloaded plugin the moment its APK is installed, but it does not load
+# it. AtakPluginRegistry logs "!should load, skipping <pkg>" and SideloadedPluginProvider
+# reports "Loaded 0 plugins" until the user accepts ATAK's load prompt, so a plugin that
+# \`pm list packages\` shows as installed can still be completely inert inside ATAK - and a
+# Market that never loaded has no UI and can install nothing.
+#
+# That acceptance persists as one boolean in ATAK's own prefs, so provisioning can make the
+# decision without driving any dialog (emulator-5574, 2026-12-07: shouldLoad false ->
+# "Loaded 0 plugins"; set true and restart -> "Loaded 1 plugins").
+atak_plugin_enable() {
+  local pkg=$1 prefs
+  prefs="/data/data/$ATAK_PACKAGE/shared_prefs/${ATAK_PACKAGE}_preferences.xml"
+  adb_sh "pm list packages" 2>/dev/null | tr -d '\r' | grep -qx "package:$pkg" \
+    || { warn "$pkg is not installed on the device, so ATAK has nothing to load"; return 1; }
+  # The prefs file is rewritten wholesale, so ATAK must not be holding it open.
+  adb_sh "am force-stop $ATAK_PACKAGE" >/dev/null 2>&1
+  sleep 2
+  atak_pref_put bool "shouldLoad-$pkg" true
+  adb_sh "cat $prefs" 2>/dev/null | tr -d '\r' \
+    | grep -q "name=\"shouldLoad-$pkg\" value=\"true\"" \
+    || { warn "shouldLoad-$pkg did not stick in ATAK's prefs"; return 1; }
+}
+
+# Restart ATAK and prove the plugin actually loaded. "installed" is not "loaded": the only
+# honest evidence is that the registry stopped skipping this package and the provider counted
+# at least one plugin. Returns 1 rather than reporting a load it did not see.
+atak_plugin_load_verify() {
+  local pkg=$1 i lc skipped loaded
+  adb_sh "logcat -c" >/dev/null 2>&1
+  adb_sh "monkey -p $ATAK_PACKAGE -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
+  # Keep the dump small: a bare "logcat -d" (or a huge -t) pulls the whole ring buffer on
+  # every iteration and the loop crawls.
+  for i in $(seq 1 30); do
+    lc=$(adb_sh "logcat -d -t 600" 2>/dev/null | tr -d '\r')
+    skipped=$(printf '%s\n' "$lc" | grep -c "!should load, skipping.*$pkg" || true)
+    loaded=$(printf '%s\n' "$lc" | grep -oE "SideloadedPluginProvider: Loaded [0-9]+ plugins" | tail -1 | grep -oE '[0-9]+' || true)
+    if [ "${skipped:-0}" -gt 0 ]; then
+      warn "ATAK is still skipping $pkg (shouldLoad did not take effect)"
+      return 1
+    fi
+    if [ -n "${loaded:-}" ] && [ "$loaded" -ge 1 ]; then
+      ok "$pkg is loaded into ATAK ($loaded plugin(s) active)"
+      return 0
+    fi
+    sleep 2
+  done
+  warn "ATAK did not report loading $pkg within 60s"
+  return 1
+}
+
+# ATAK treats "am force-stop" as an unclean exit, so the NEXT launch puts up
+#   "Load Plugins?" / "ATAK exited uncleanly. This could be because one of the plugins
+#    malfunctioned. Do you want to load the plugins anyway?"
+# and loads nothing at all until it is answered. Provisioning has to stop ATAK to rewrite
+# its prefs, so this dialog is self-inflicted and shows up on every restart we cause.
+#
+# button1 "Load Plugins" is the only safe answer. button2 is "Disable Automatic Plugin
+# Loading", which would stop the device loading plugins permanently, and button3 only skips
+# once - so never tap by position, always resolve the node by its text.
+atak_confirm_load_plugins() {
+  local f xy
+  f=$(mktemp)
+  ui_dump > "$f" 2>/dev/null || { rm -f "$f"; return 1; }
+  grep -q 'text="Load Plugins?"' "$f" || { rm -f "$f"; return 1; }
+  if ! xy=$(ui_node_center 'text="Load Plugins"' "$f"); then
+    rm -f "$f"
+    warn "ATAK is asking \"Load Plugins?\" but the Load Plugins button could not be located"
+    return 1
+  fi
+  rm -f "$f"
+  adb_sh "input tap $xy" >/dev/null 2>&1
+  ok "answered ATAK's \"Load Plugins?\" prompt after the forced restart"
 }

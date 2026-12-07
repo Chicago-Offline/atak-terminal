@@ -35,6 +35,7 @@ export ADB_EMU=0
 VOLUME_NAME=takwerx-data
 ADB_ENDPOINT=127.0.0.1:5555
 ATAK_PACKAGE=com.atakmap.app.civ   # ATAK-CIV; the mil build is com.atakmap.app
+MARKET_PACKAGE=com.atakmap.android.takwerxmarket.plugin
 
 # shellcheck source=../versions.env
 . "$TAKWERX_APP/versions.env"
