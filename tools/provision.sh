@@ -164,10 +164,11 @@ if [ -n "$PREFS_URL" ]; then
   step "provision: applying preference link"
   # ATAK registers the whole tak: scheme to ATAKActivity (VIEW), so a preference
   # link rides the same intent path as an enrolment link.
-  tak_link_open "$PREFS_URL"
   # Log the path only - the query string holds values we do not want in a log.
-  ok "Sent to ATAK: ${PREFS_URL%%\?*}"
-  sleep 8
+  say "Sending to ATAK: ${PREFS_URL%%\?*}"
+  # Confirms the dialog and checks the prefs actually changed, instead of
+  # sleeping 8 seconds and hoping. Replaces tak_link_open, 2026-12-07.
+  tak_link_confirm "$PREFS_URL" prefs
 fi
 
 if [ -n "$SEED_CONF" ]; then

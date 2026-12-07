@@ -519,8 +519,9 @@ enroll() {
   else
     url=$arg
   fi
-  tak_link_open "$url"
-  ok "Sent to ATAK: ${url%%\?*}"
+  # Confirmed, not just sent: a link that ATAK refuses must fail the command,
+  # not print a cheerful "Sent to ATAK" and leave an error dialog on the screen.
+  tak_link_confirm "$url" enroll
 }
 
 display_apply() {
@@ -633,4 +634,245 @@ android_up() {
   fi
   ok "Android is up"
   android_provision
+}
+
+# --- First-run automation (emulator only) ------------------------------------
+#
+# ATAK's first run is two human gates: its own EULA dialog, and Android's
+# runtime permission prompts. On a throwaway emulator there is nobody to tap
+# them, so --accept-eula answers both from the host.
+#
+# This agrees to a software licence on the operator's behalf, so it is
+# deliberately awkward to reach: explicit flag only, and it refuses outright on
+# anything that is not an emulator. Do not wire it into the default path.
+
+# Write one key into ATAK's default SharedPreferences. Same approach seed.sh
+# uses - stop the app, edit the XML off-device with a real parser, push it back
+# with the original ownership - because Android rewrites the whole file on exit
+# and will clobber any edit made while it is running.
+atak_pref_put() {
+  local kind=$1 key=$2 value=$3 prefs uid gid tmp
+  prefs="/data/data/$ATAK_PACKAGE/shared_prefs/${ATAK_PACKAGE}_preferences.xml"
+  uid=$(adb_sh "stat -c %u /data/data/$ATAK_PACKAGE" 2>/dev/null | tr -d '[:space:]')
+  gid=$(adb_sh "stat -c %g /data/data/$ATAK_PACKAGE" 2>/dev/null | tr -d '[:space:]')
+  [ -n "$uid" ] || die "cannot stat the $ATAK_PACKAGE data dir - is adb root available?"
+
+  tmp=$(mktemp -d) || die "mktemp failed"
+  adb_sh "cat $prefs" > "$tmp/p.xml" 2>/dev/null || true
+  [ -s "$tmp/p.xml" ] \
+    || printf '%s\n' '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>' '<map />' > "$tmp/p.xml"
+
+  python3 - "$tmp/p.xml" "$kind" "$key" "$value" <<'PY'
+import sys, xml.etree.ElementTree as ET
+path, kind, key, value = sys.argv[1:5]
+tag = {"bool": "boolean", "int": "int", "string": "string"}[kind]
+tree = ET.parse(path); root = tree.getroot()
+for e in list(root):
+    if e.get("name") == key and e.tag != tag:
+        root.remove(e)          # stale wrong type -> ClassCastException in ATAK
+e = next((x for x in root if x.get("name") == key and x.tag == tag), None)
+if e is None:
+    e = ET.SubElement(root, tag); e.set("name", key)
+if tag == "string":
+    e.text = value
+else:
+    e.set("value", value)
+ET.indent(tree, space="    ")
+tree.write(path, encoding="utf-8", xml_declaration=True)
+PY
+
+  adb_ push "$tmp/p.xml" /data/local/tmp/atakpref_one.xml >/dev/null 2>&1 \
+    || { rm -rf "$tmp"; die "adb push of the prefs file failed"; }
+  rm -rf "$tmp"
+  adb_sh "cp /data/local/tmp/atakpref_one.xml $prefs && chown $uid:$gid $prefs && chmod 660 $prefs && rm -f /data/local/tmp/atakpref_one.xml" >/dev/null 2>&1 \
+    || die "writing the prefs file back on the device failed"
+}
+
+# pm only grants runtime ("dangerous") permissions and errors on the rest, so a
+# per-permission failure is expected here and never fatal.
+atak_grant_permissions() {
+  local perms p granted=0
+  perms=$(adb_sh "dumpsys package $ATAK_PACKAGE" 2>/dev/null \
+    | sed -n '/requested permissions:/,/^  [a-zA-Z]* permissions:/p' \
+    | grep -oE '[a-zA-Z.]*permission\.[A-Z_]+' | sort -u)
+  if [ -z "$perms" ]; then
+    warn "could not read the requested-permission list for $ATAK_PACKAGE"
+    return 0
+  fi
+  for p in $perms; do
+    adb_sh "pm grant $ATAK_PACKAGE $p" >/dev/null 2>&1 && granted=$((granted + 1))
+  done
+  ok "pre-granted $granted runtime permission(s) to $ATAK_PACKAGE"
+}
+
+atak_accept_eula() {
+  [ "$(runtime)" = emulator ] \
+    || die "--accept-eula is emulator-only. Accept the licence on the device itself."
+
+  atak_grant_permissions
+
+  # The prefs file does not exist until ATAK has run once: start it, let it
+  # build its data dir, stop it, write the flag, let the caller start it again.
+  step "accepting the ATAK EULA on your behalf (emulator)"
+  atak_launch
+  local i
+  for i in $(seq 1 60); do
+    adb_sh "test -d /data/data/$ATAK_PACKAGE/shared_prefs" >/dev/null 2>&1 && break
+    [ "$i" -lt 60 ] || die "ATAK never created its data directory"
+    sleep 1
+  done
+  sleep 2
+  atak_quit
+  sleep 3
+  atak_pref_put bool AgreedToEULA true
+  ok "EULA accepted (AgreedToEULA=true), permission prompts pre-granted"
+}
+
+# --- Proving a tak:// link actually landed -----------------------------------
+#
+# tak_link_open is fire-and-forget: it reports success the moment Android
+# accepts the intent, which Android does even when ATAK then puts up a dialog
+# nobody answers, or rejects the credentials outright. On 2026-12-07 a stale
+# enrolment token produced a clean-looking provision run for exactly that
+# reason - the link "sent", a "Registration failed / Invalid credentials"
+# dialog sat on screen unread, and the script carried on reporting success.
+#
+# So: fire the link, wait for ATAK's dialog, answer it, then check something
+# actually changed on the device. Anything less is a guess.
+
+# uiautomator will not write the hierarchy to stdout dependably across API
+# levels, so go via a file and cat it back.
+ui_dump() {
+  adb_sh "uiautomator dump /data/local/tmp/ui.xml" >/dev/null 2>&1 || return 1
+  adb_sh "cat /data/local/tmp/ui.xml" 2>/dev/null
+}
+
+# Every text="..." in a dump, one per line. The hierarchy arrives as a single
+# line, so this has to be a global match rather than a per-line one.
+ui_texts() { grep -oE 'text="[^"]+"' | sed 's/^text="//; s/"$//'; }
+
+# Centre of the first node matching $1, as "X Y", read from the dump file $2.
+#
+# Takes a FILE, not stdin: "python3 - ARG <<'PY'" hands the heredoc to the
+# interpreter as the program, so sys.stdin is already exhausted by the time the
+# program runs and sys.stdin.read() returns "". That silently parsed an empty
+# document and reported "no Yes button" against a dialog that had one (2026-12-07).
+ui_node_center() {
+  python3 - "$1" "$2" <<'PY'
+import re, sys
+want = sys.argv[1]
+with open(sys.argv[2], encoding='utf-8', errors='replace') as fh:
+    xml = fh.read()
+for node in re.findall(r'<node[^>]*>', xml):
+    if want not in node:
+        continue
+    b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
+    if not b:
+        continue
+    x1, y1, x2, y2 = map(int, b.groups())
+    print((x1 + x2) // 2, (y1 + y2) // 2)
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
+ui_wait_for() {
+  local needle=$1 secs=${2:-45} i dump
+  for i in $(seq 1 "$secs"); do
+    dump=$(ui_dump || true)
+    case $dump in *"$needle"*) printf '%s' "$dump"; return 0 ;; esac
+    sleep 1
+  done
+  return 1
+}
+
+#   tak_link_confirm URL prefs   - the preferences file must change
+#   tak_link_confirm URL enroll  - ATAK must reach the server named in the link
+tak_link_confirm() {
+  local url=$1 kind=${2:-prefs} prefs xy dump dumpf pf host i seen=''
+  prefs="/data/data/$ATAK_PACKAGE/shared_prefs/${ATAK_PACKAGE}_preferences.xml"
+
+  if [ -n "${TAKWERX_NO_UI_CONFIRM:-}" ]; then
+    warn "TAKWERX_NO_UI_CONFIRM set: firing the link blind, nothing will be verified"
+    tak_link_open "$url"
+    return 0
+  fi
+  ui_dump >/dev/null 2>&1 \
+    || die "uiautomator is unavailable, so a link cannot be confirmed. Set TAKWERX_NO_UI_CONFIRM=1 to fire it blind and check ATAK yourself."
+
+  adb_sh "logcat -c" >/dev/null 2>&1 || true
+  tak_link_open "$url"
+
+  # ATAK asks before applying anything that arrives over a link. The enrolment
+  # and preference prompts are worded differently, so match the shared opening.
+  dump=$(ui_wait_for 'Would you like to' "${LINK_DIALOG_WAIT_S:-45}") \
+    || die "ATAK never asked about the link, so nothing was applied. Is ATAK in the foreground?"
+
+  dumpf=$(mktemp) || die "mktemp failed"
+  printf '%s' "$dump" > "$dumpf"
+  xy=$(ui_node_center 'resource-id="android:id/button1"' "$dumpf" 2>/dev/null) \
+    || xy=$(ui_node_center 'text="Yes"' "$dumpf" 2>/dev/null) \
+    || { rm -f "$dumpf"; die "ATAK asked, but there is no Yes button in the dialog to tap"; }
+  rm -f "$dumpf"
+  adb_sh "input tap $xy" >/dev/null 2>&1 || die "could not tap Yes"
+
+  case $kind in
+    prefs)
+      pf=$(mktemp) || die "mktemp failed"
+      for i in $(seq 1 20); do
+        adb_sh "cat $prefs" > "$pf" 2>/dev/null
+        if tak_prefs_link_verify "$url" "$pf" >/dev/null 2>&1; then seen=1; break; fi
+        sleep 1
+      done
+      tak_prefs_link_verify "$url" "$pf" | sed 's/^/    /' || true
+      rm -f "$pf"
+      [ -n "$seen" ] || die "Yes was tapped but the link's keys are not set on the device."
+      ok "preference link applied, and every key in it is set on the device"
+      ;;
+    enroll)
+      host=$(printf '%s' "$url" | sed -n 's/.*[?&]host=\([^&]*\).*/\1/p')
+      [ -n "$host" ] || die "no host= in the enrolment link"
+      # Proof is the CoT stream opening. Do NOT check cot_streams.xml: it still
+      # reads <map /> on a device that is enrolled and pinging (2026-12-07).
+      # Do not just grep logcat for the hostname either - a rejection names it too.
+      for i in $(seq 1 "${ENROLL_WAIT_S:-60}"); do
+        adb_sh "logcat -d" 2>/dev/null | grep -q "ssl:$host" && { seen=1; break; }
+        case "$(ui_dump 2>/dev/null | ui_texts | tr '\n' '|')" in
+          *"Registration failed"*|*"Invalid credentials"*|*"Enrollment failed"*)
+            die "TAK Server rejected the enrolment. The token has most likely expired." ;;
+        esac
+        sleep 1
+      done
+      [ -n "$seen" ] || die "Yes was tapped but ATAK never opened a stream to $host"
+      ok "enrolled: ATAK has a stream open to $host"
+      ;;
+    *) die "tak_link_confirm: unknown kind '$kind'" ;;
+  esac
+}
+# Does the device actually hold every key a preference link carries?
+#
+# "The prefs file changed" is NOT a usable success test: re-applying a link that
+# is already in effect legitimately changes nothing, which failed a link that had
+# in fact applied perfectly (2026-12-07). Check the values themselves instead.
+# Values are compared but never printed - these links carry API keys.
+tak_prefs_link_verify() {
+  python3 - "$1" "$2" <<'PY'
+import sys, urllib.parse as up, xml.etree.ElementTree as ET
+url, path = sys.argv[1], sys.argv[2]
+q = up.parse_qs(up.urlparse(url).query)
+want, i = {}, 1
+while "key%d" % i in q:
+    want[q["key%d" % i][0]] = q.get("value%d" % i, [""])[0]
+    i += 1
+if not want:
+    print("the link carries no key/value pairs"); sys.exit(2)
+have = {}
+for e in ET.parse(path).getroot():
+    have[e.get("name")] = e.text if e.tag == "string" else e.get("value")
+missing = [k for k, v in want.items() if have.get(k) != v]
+print("%d/%d keys from the link are set on the device" % (len(want) - len(missing), len(want)))
+for k in missing:
+    print("  not applied: %s" % k)
+sys.exit(1 if missing else 0)
+PY
 }
