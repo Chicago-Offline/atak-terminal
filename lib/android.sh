@@ -749,8 +749,17 @@ atak_accept_eula() {
 
 # uiautomator will not write the hierarchy to stdout dependably across API
 # levels, so go via a file and cat it back.
+# uiautomator waits for the UI to go idle before it will dump, and ATAK's map
+# never does - the self marker blinks, the GPS readout ticks - so an unbounded
+# dump blocks forever on the very screen we most want to inspect. On 2026-12-07
+# this wedged provision.sh for minutes with no output at all, mid-poll.
+#
+# timeout is toybox's, running on the device, so it survives even if the dump
+# hangs below adb. Do not reach for macOS timeout here: it is not installed.
+# A timed-out dump is "unknown", not "nothing on screen"; return 1 and let the
+# caller decide, rather than handing back an empty string that reads as idle.
 ui_dump() {
-  adb_sh "uiautomator dump /data/local/tmp/ui.xml" >/dev/null 2>&1 || return 1
+  adb_sh "timeout ${UI_DUMP_TIMEOUT_S:-12} uiautomator dump /data/local/tmp/ui.xml" >/dev/null 2>&1 || return 1
   adb_sh "cat /data/local/tmp/ui.xml" 2>/dev/null
 }
 
