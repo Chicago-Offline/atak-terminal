@@ -129,19 +129,52 @@ atak_launch
 atak_dismiss_first_run || true
 
 : "${EULA_WAIT_S:=900}"
+: "${ATAK_RELAUNCH_MAX:=5}"
 eula_deadline=$(( $(date +%s) + EULA_WAIT_S ))
 eula_nagged=0
+relaunches=0
 while :; do
   if adb_sh "grep -q 'name=\"AgreedToEULA\" value=\"true\"' $prefs 2>/dev/null && echo yes" 2>/dev/null | grep -q yes; then
     ok "ATAK is past first run"
     break
   fi
+
+  [ "$(date +%s)" -lt "$eula_deadline" ] || {
+    if [ "$relaunches" -gt 0 ]; then
+      die "ATAK did not get past first run within ${EULA_WAIT_S}s, across $relaunches relaunch(es). Check 'adb logcat -b crash', then re-run."
+    fi
+    die "ATAK is still on the EULA screen after ${EULA_WAIT_S}s. Accept it on the device, then re-run."
+  }
+
+  # This loop used to assume the only reason the EULA is unanswered is that
+  # nobody has tapped it yet. ATAK can also be gone: on 2026-12-07 something
+  # force-stopped it mid-provision and the poll sat here against a dead app,
+  # printing nothing, with the launcher on screen - the wait is bounded, so it
+  # would eventually have died, but after 900s and blaming a EULA that was not
+  # being shown. Waiting on a process that does not exist is never right.
+  #
+  # Only "stopped" acts. "unknown" means adb did not answer, which is not
+  # evidence ATAK died, so it falls through and waits like before.
+  if [ "$(atak_pid_state)" = stopped ]; then
+    if [ "$relaunches" -ge "$ATAK_RELAUNCH_MAX" ]; then
+      die "ATAK stopped $relaunches times without getting past first run. Check 'adb logcat -b crash', then re-run."
+    fi
+    relaunches=$(( relaunches + 1 ))
+    warn "ATAK is not running - relaunching ($relaunches/${ATAK_RELAUNCH_MAX})"
+    if atak_relaunch; then
+      # It restarted on the dialog it died on, so answer the chain again.
+      atak_dismiss_first_run || true
+    else
+      warn "ATAK did not come back up; will keep trying until the deadline"
+    fi
+    continue
+  fi
+
   if [ "$eula_nagged" -eq 0 ]; then
     warn "ATAK is showing its EULA. Accept it on the device ('I agree.') to continue."
     warn "Waiting up to ${EULA_WAIT_S}s; override with EULA_WAIT_S=<seconds>."
     eula_nagged=1
   fi
-  [ "$(date +%s)" -lt "$eula_deadline" ] || die "ATAK is still on the EULA screen after ${EULA_WAIT_S}s. Accept it on the device, then re-run."
   sleep 2
 done
 

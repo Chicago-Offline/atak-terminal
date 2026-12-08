@@ -440,6 +440,55 @@ atak_splash_apply() {
 atak_installed() { adb_sh pm path "$ATAK_PACKAGE" 2>/dev/null | grep -q '^package:'; }
 atak_version()   { adb_sh dumpsys package "$ATAK_PACKAGE" 2>/dev/null | sed -nE 's/^ *versionName=(.*)$/\1/p' | head -n1; }
 atak_running()   { adb_sh pidof "$ATAK_PACKAGE" >/dev/null 2>&1; }
+
+# atak_pid_state: prints "running", "stopped" or "unknown".
+#
+# atak_running collapses two different answers into one. Callers run under
+# `set -o pipefail`, so "the device says there is no pid" and "adb never
+# answered" both come back non-zero. That is fine for `if atak_running`, but
+# not for anything that ACTS on a negative - relaunching ATAK because a 30 s
+# adb call timed out would restart an app that is running fine on a device
+# that is merely busy.
+#
+# The device echoes its own verdict, so the marker can only come back if the
+# shell really ran there; anything else (timeout, no device, garbage) is
+# unknown. Same rule as ui_dump: a timeout is "unknown", not "nothing".
+atak_pid_state() {
+  local out
+  out=$(with_timeout 30 "$ADB" -s "$ADB_ENDPOINT" shell \
+        "pidof $ATAK_PACKAGE >/dev/null 2>&1 && echo ATAKRUN || echo ATAKSTOP" \
+        2>/dev/null | tr -d '\r') || true
+  case "$out" in
+    *ATAKRUN*)  echo running ;;
+    *ATAKSTOP*) echo stopped ;;
+    *)          echo unknown ;;
+  esac
+}
+
+# atak_relaunch: start ATAK and prove it came up. Returns 1 if it did not.
+#
+# atak_launch fires "am start" and returns 0 without looking, including when it
+# cannot resolve the activity at all. When ATAK has been force-stopped mid-run
+# that is not enough: on 2026-12-07 ActivityManager killed com.atakmap.app.civ
+# ("stop ... due to from pid") and it took two explicit monkey launches to get
+# it back, so a single unchecked am start would have reported a relaunch that
+# never happened.
+atak_relaunch() {
+  local i
+  atak_launch
+  for i in 1 2 3 4 5; do
+    sleep 2
+    [ "$(atak_pid_state)" = running ] && return 0
+  done
+  # am start did not take. monkey goes through the launcher the way a tap does,
+  # which is what actually revived it by hand.
+  adb_sh "monkey -p $ATAK_PACKAGE -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1 || true
+  for i in 1 2 3 4 5; do
+    sleep 2
+    [ "$(atak_pid_state)" = running ] && return 0
+  done
+  return 1
+}
 atak_launch() {
   local act
   act=$(adb_sh cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$ATAK_PACKAGE" 2>/dev/null | tail -n1)
