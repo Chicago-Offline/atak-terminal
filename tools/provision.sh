@@ -120,6 +120,14 @@ fi
 step "provision: waiting for ATAK first run (EULA)"
 prefs="/data/data/$ATAK_PACKAGE/shared_prefs/${ATAK_PACKAGE}_preferences.xml"
 atak_launch
+
+# Answer the first-run chain ourselves before falling back to the human wait
+# below. The EULA is the one dialog that must be cleared for anything else to
+# work - it gates plugin loading, not just the map - so tapping "I agree." by
+# text here is what makes an unattended provision possible at all. If the table
+# does not recognise what is on screen, the loop below still waits for a person.
+atak_dismiss_first_run || true
+
 : "${EULA_WAIT_S:=900}"
 eula_deadline=$(( $(date +%s) + EULA_WAIT_S ))
 eula_nagged=0

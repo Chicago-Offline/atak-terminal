@@ -891,28 +891,85 @@ PY
 # produces its dialog: on 2026-12-07 the enrolment link was accepted and logged
 # as "uri processing", and then went nowhere, because this wizard owned the
 # screen. Getting past the EULA is NOT the same as being past first run.
-atak_dismiss_setup_wizard() {
-  local dump xy f i tries
-  # Wait for it to show up at all. A device that has run before never shows it.
-  for i in $(seq 1 "${WIZARD_WAIT_S:-30}"); do
+# ATAK's first run is not one dialog, it is a chain of them, and every one blocks
+# the next step. The EULA in particular gates plugin loading entirely: on
+# 2026-12-07 shouldLoad- was written correctly and atak_plugin_load_verify still
+# timed out at 60s, because ATAK loads nothing until the licence is accepted.
+#
+# Each row is   <marker the dump must contain> | <node to tap> | <checkbox to tick first>
+# Buttons are resolved by TEXT, never by position - the wizard's layout moves
+# between ATAK versions and screen sizes, a hard-coded coordinate does not.
+# Ticking "Do not show this hint again" first makes the pass idempotent: the
+# hint sets its own pref (atak.hint.*=false) and never returns.
+#
+# "Let app always run in background?" is Android's, not ATAK's, but it lands in
+# the middle of the same chain, so it belongs in the same table.
+ATAK_FIRST_RUN_DIALOGS='EULA Acceptance|text="I agree."|
+TAK Device Setup|text="Done"|
+Disabling Battery Optimization|text="OK"|Do not show this hint again
+Let app always run in background?|text="Allow"|
+Load Plugins?|text="Load Plugins"|'
+
+# Walk the chain until the screen stops changing. Returns 0 even when nothing is
+# showing - a device that has run before goes straight to the map.
+atak_dismiss_first_run() {
+  local waited=${WIZARD_WAIT_S:-30} i dump f row marker button check xy handled total=0
+
+  # Nothing may be up yet; ATAK takes a while to draw its first dialog.
+  for i in $(seq 1 "$waited"); do
     dump=$(ui_dump || true)
-    case $dump in *"TAK Device Setup"*) break ;; esac
-    [ "$i" -lt "${WIZARD_WAIT_S:-30}" ] || return 0
+    case $dump in
+      *"EULA Acceptance"*|*"TAK Device Setup"*|*"Disabling Battery Optimization"*|\
+      *"always run in background"*|*"Load Plugins?"*) break ;;
+    esac
+    [ "$i" -lt "$waited" ] || { ok "no first-run dialogs on screen"; return 0; }
     sleep 1
   done
-  for tries in 1 2 3 4 5; do
+
+  # 12 passes is well clear of the 5 dialogs above and still terminates if ATAK
+  # ever loops a dialog back onto itself.
+  for i in $(seq 1 12); do
     dump=$(ui_dump || true)
-    case $dump in *"TAK Device Setup"*) ;; *) ok "ATAK's first-run device setup wizard is dismissed"; return 0 ;; esac
+    [ -n "$dump" ] || break
     f=$(mktemp) || die "mktemp failed"
     printf '%s' "$dump" > "$f"
-    xy=$(ui_node_center 'text="Done"' "$f" 2>/dev/null) || xy=''
+    handled=''
+    while IFS='|' read -r marker button check; do
+      [ -n "$marker" ] || continue
+      case $dump in *"$marker"*) ;; *) continue ;; esac
+      if [ -n "$check" ] && case $dump in *"$check"*) true ;; *) false ;; esac; then
+        if xy=$(ui_node_center "$check" "$f" 2>/dev/null); then
+          adb_sh "input tap $xy" >/dev/null 2>&1
+          sleep 1
+        fi
+      fi
+      if xy=$(ui_node_center "$button" "$f" 2>/dev/null); then
+        adb_sh "input tap $xy" >/dev/null 2>&1
+        ok "answered \"$marker\""
+        handled=1
+        total=$((total + 1))
+        break
+      fi
+      warn "\"$marker\" is on screen but its button ($button) could not be located"
+    done <<EOF
+$ATAK_FIRST_RUN_DIALOGS
+EOF
     rm -f "$f"
-    [ -n "$xy" ] || { warn "ATAK's setup wizard is up but has no Done button to tap"; return 0; }
-    adb_sh "input tap $xy" >/dev/null 2>&1
+    [ -n "$handled" ] || break
     sleep 3
   done
-  warn "ATAK's setup wizard is still on screen after 5 attempts"
+
+  dump=$(ui_dump || true)
+  case $dump in
+    *"EULA Acceptance"*|*"TAK Device Setup"*)
+      warn "ATAK is still sitting on a first-run dialog after $total answered" ;;
+    *)
+      ok "ATAK's first-run dialogs are cleared ($total answered)" ;;
+  esac
 }
+
+# Kept as the old name so existing callers and muscle memory still work.
+atak_dismiss_setup_wizard() { atak_dismiss_first_run "$@"; }
 
 # ATAK registers a sideloaded plugin the moment its APK is installed, but it does not load
 # it. AtakPluginRegistry logs "!should load, skipping <pkg>" and SideloadedPluginProvider
