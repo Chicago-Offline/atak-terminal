@@ -168,6 +168,10 @@ market_plugin_install() {
   # Installed is not loaded: ATAK leaves a sideloaded plugin inert until its "should load"
   # entry exists and it has been restarted.
   if atak_plugin_enable "$pkg"; then
+    # ATAK loads no plugin at all until the EULA is accepted, so verifying against a
+    # first-run screen just burns the timeout watching a blocked app. Clear the chain
+    # first; on a device that is already past it this costs one dump and returns.
+    atak_dismiss_first_run || true
     atak_plugin_load_verify "$pkg" || true
   fi
 }
@@ -194,6 +198,10 @@ market_install() {
   # Installed is not loaded. ATAK leaves a freshly sideloaded plugin inert behind an
   # unanswered load prompt, and an unloaded Market has no UI and can install nothing.
   if atak_plugin_enable "$MARKET_PACKAGE"; then
+    # Same trap as market_plugin_install: on a fresh device this runs while the EULA
+    # is still up, and ATAK loads nothing until it is accepted. Verified 2026-12-07,
+    # where this warned at 60s against a perfectly good install.
+    atak_dismiss_first_run || true
     atak_plugin_load_verify "$MARKET_PACKAGE" || true
   fi
 }
