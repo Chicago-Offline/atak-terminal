@@ -155,7 +155,13 @@ if [ -n "$PLUGINS" ]; then
   for plugin in "${plugin_list[@]}"; do
     plugin=$(printf '%s' "$plugin" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     [ -n "$plugin" ] || continue
-    market_plugin_install "$plugin"
+    # Run the CLI's own market_plugin_install rather than a copy. It lives in `takwerx`
+    # (it is what `takwerx market install NAME` runs) and checks things a copy here would
+    # drift away from: the APK's TAK Product Center signature, the version already on the
+    # device, and Android's install refusals. It is a separate process because provision.sh
+    # cannot source the CLI, and it calls die() on failure — which must not abort a
+    # provision run that has ATAK installed and enrolled, so a bad plugin only warns.
+    "$TAKWERX_APP/takwerx" market install "$plugin" || warn "Plugin \"$plugin\" was not installed; provisioning continued"
   done
 else
   # Install all Market defaults for this ATAK version

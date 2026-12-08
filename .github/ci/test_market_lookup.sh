@@ -107,8 +107,13 @@ run_market() {
     TAKWERX_APP=$REPO; TAKWERX_VERSION=$(cat "$REPO/VERSION")
     # shellcheck source=/dev/null
     . "$REPO/lib/common.sh"
-    eval "$(awk '/^market_asset_url\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$REPO/takwerx")"
-    eval "$(awk '/^market_install\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$REPO/takwerx")"
+    # market_asset_url and market_install moved from the takwerx CLI into lib/market.sh,
+    # so tools/provision.sh (a separate bash process) can reach them. Source the library
+    # rather than scraping the two functions out of takwerx: an awk that matches nothing
+    # evals to nothing, and every check below then fails as "command not found" instead
+    # of pointing at the move.
+    # shellcheck source=/dev/null
+    . "$REPO/lib/market.sh"
     ATAK=$1; atak_version() { echo "$ATAK"; }
     if [ -z "${REAL_DOWNLOAD:-}" ]; then download() { echo "DOWNLOAD $1 sha=${3:-none}"; }; fi
     config_set() { :; }
