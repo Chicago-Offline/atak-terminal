@@ -13,6 +13,10 @@
 #   string  KEY some value with spaces
 #   key     PROVIDER /path/to/keyfile      # -> pref mapdepot.key.PROVIDER (mode 600)
 #   basemap DEPOT_ID                       # fetch from Map Depot, substitute {$key}, push
+#   plugin  NAME                           # Market plugin, by the name `takwerx market list`
+#                                          # shows (e.g. Atmosphere). Already-installed is a
+#                                          # no-op. Skipped during --emit-hat: a hat carries
+#                                          # preferences only, never an APK.
 #
 # ATAK is force-stopped before the prefs file is rewritten, then relaunched. The
 # prefs backup is written to $TAKWERX_STATE/atak-prefs.bak.xml.
@@ -36,6 +40,9 @@ if [ -z "${TAKWERX_APP:-}" ]; then
   . "$TAKWERX_APP/lib/vm.sh"
   . "$TAKWERX_APP/lib/android.sh"
   . "$TAKWERX_APP/lib/emulator.sh"
+  # market-catalog before market: market.sh's installer calls mc_* helpers.
+  . "$TAKWERX_APP/lib/market-catalog.sh"
+  . "$TAKWERX_APP/lib/market.sh"
 fi
 
 # --- Options -----------------------------------------------------------------
@@ -70,6 +77,7 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
 PREF_SPEC="$TMP/prefs.tsv"; : > "$PREF_SPEC"
 BASEMAPS="$TMP/basemaps.txt"; : > "$BASEMAPS"
+PLUGINS="$TMP/plugins.txt"; : > "$PLUGINS"
 
 lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
@@ -107,6 +115,10 @@ while IFS= read -r line || [ -n "$line" ]; do
       printf '%s' "$kv" > "$TMP/key.$prov" ;;
     basemap)
       printf '%s\n' "$(printf '%s' "$rest" | awk '{print $1}')" >> "$BASEMAPS" ;;
+    plugin)
+      # Catalog labels have spaces ("IPAWS Alerts"), so keep the whole rest.
+      [ -n "$rest" ] || die "line $lineno: plugin needs NAME"
+      printf '%s\n' "$rest" >> "$PLUGINS" ;;
     *) die "line $lineno: unknown directive '$verb'" ;;
   esac
 done < "$SEED_CONF"
@@ -116,6 +128,7 @@ done < "$SEED_CONF"
 step "seed plan from $(basename "$SEED_CONF")"
 awk -F'\t' '{ v=$3; if ($2 ~ /^mapdepot\.key\./) v="<redacted>"; printf "    %-6s %-34s %s\n", $1, $2, v }' "$PREF_SPEC"
 while read -r b; do [ -n "$b" ] && printf '    %-6s %s\n' basemap "$b"; done < "$BASEMAPS"
+while read -r g; do [ -n "$g" ] && printf '    %-6s %s\n' plugin "$g"; done < "$PLUGINS"
 echo
 
 [ "$DRY_RUN" -eq 0 ] || { ok "dry run — nothing written"; exit 0; }
@@ -223,6 +236,26 @@ if [ -n "$EMIT_HAT" ]; then
   ok "hat written: $HATDIR/${EMIT_HAT}.pref ($(grep -c '<entry' "$out") entries)"
   printf '    Open TAK Hats in ATAK and tap Refresh, then Wear to switch.\n'
   exit 0
+fi
+
+# --- Market plugins ----------------------------------------------------------
+# After the --emit-hat exit on purpose: a hat is a preferences file, so a plugin
+# line in a seed used for --emit-hat is silently irrelevant, not an error.
+# Before the prefs pass on purpose: market_plugin_install relaunches ATAK, and the
+# prefs pass force-stops it again anyway, so this ordering costs nothing.
+
+if [ -s "$PLUGINS" ]; then
+  while IFS= read -r pname; do
+    [ -n "$pname" ] || continue
+    step "market plugin: $pname"
+    # Subshell: market_plugin_install exits on a bad name or a failed install, and
+    # one unavailable plugin must not abandon the prefs the seed still has to write.
+    if ( market_plugin_install "$pname" ); then
+      :
+    else
+      warn "plugin '$pname' not installed — continuing with the rest of the seed"
+    fi
+  done < "$PLUGINS"
 fi
 
 # --- Preferences -------------------------------------------------------------
