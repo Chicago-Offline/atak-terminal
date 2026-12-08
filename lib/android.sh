@@ -687,8 +687,12 @@ PY
   adb_ push "$tmp/p.xml" /data/local/tmp/atakpref_one.xml >/dev/null 2>&1 \
     || { rm -rf "$tmp"; die "adb push of the prefs file failed"; }
   rm -rf "$tmp"
-  adb_sh "cp /data/local/tmp/atakpref_one.xml $prefs && chown $uid:$gid $prefs && chmod 660 $prefs && rm -f /data/local/tmp/atakpref_one.xml" >/dev/null 2>&1 \
-    || die "writing the prefs file back on the device failed"
+  # shared_prefs/ does not exist until the app has run once and written a preference, so on a
+  # freshly installed ATAK the copy below lands in a directory that is not there yet. Android
+  # creates it 771 owned by the app, so match that; mkdir -p is a no-op once it exists.
+  local dir=${prefs%/*} err
+  err=$(adb_sh "mkdir -p $dir && chown $uid:$gid $dir && chmod 771 $dir && cp /data/local/tmp/atakpref_one.xml $prefs && chown $uid:$gid $prefs && chmod 660 $prefs && rm -f /data/local/tmp/atakpref_one.xml" 2>&1) \
+    || die "writing the prefs file back on the device failed: ${err:-no error output}"
 }
 
 # pm only grants runtime ("dangerous") permissions and errors on the rest, so a
